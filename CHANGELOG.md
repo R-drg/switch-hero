@@ -1,10 +1,12 @@
 # Changelog
-## Unreleased
+## 0.4
 
-Fixes for the open issues: songs missing from the list, swapped guitar frets,
-rebindable star power and open notes, the SSL error on downloads, lyrics, and
-previews before downloading. It passes the desktop tests and the Switch
-cross-build. The items marked *(hardware)* still need a run on a console.
+The 0.4 release fixes the open issues and adds what landed since 0.3.1: songs
+missing from the list, swapped guitar frets, rebindable star power and open
+notes, the SSL error on downloads, lyrics, previews before downloading, FTP
+song uploads, background video and Wii guitars in multiplayer. It passes the
+desktop tests and the Switch cross-build. The items marked *(hardware)* still
+need a run on a console.
 
 ### Song list *(hardware)*
 - One folder the console couldn't read stopped the whole scan, so every song
@@ -40,33 +42,6 @@ cross-build. The items marked *(hardware)* still need a run on a console.
 - Songs with lyrics (`.chart` lyric events or the MIDI PART VOCALS track) show
   the sung line over the highway, lit a syllable at a time (#14). Options →
   Customize → Lyrics turns it off.
-
-## 0.3.1
-
-A small release on top of 0.3: a Spanish translation and classic Guitar Hero
-fret handling for gamepads. It passes the desktop tests and the Switch
-cross-build. The items marked *(hardware)* still need a run on a console.
-
-### Spanish
-- Spanish joins English and Brazilian Portuguese in the language picker
-  (first launch and Options), shown as **Español**. Every string the game
-  translates has a Spanish line, hit ratings included. Contributed by
-  CHSDev360.
-- The "you can change it later in options" line on the language screen moved
-  down so it clears a third menu row.
-
-### Classic gamepad frets *(hardware)*
-- Single notes accept lower frets held under the target, like anchoring on a
-  guitar controller. Pressing the note's own fret hits it as before.
-- With the target fret held, pressing any lower fret re-strikes the same
-  single note, so fast repeated notes can be played by alternating lower
-  frets.
-- HOPO and tap notes can be completed by any fret change that leaves the
-  target as the highest held fret, so releasing a higher fret works as a
-  pull-off. HOPOs still need an active combo; taps do not.
-- Higher frets never count, and chords keep the exact-shape rule. A lower-fret
-  re-strike consumes that press, so one press still hits one note.
-  Contributed by aloumamae.
 
 ### FTP mode *(hardware)*
 - **+** on the download screen starts an FTP server and shows its address
@@ -107,6 +82,33 @@ cross-build. The items marked *(hardware)* still need a run on a console.
   (B) no longer drops the seat.
 - Multiplayer reads each seat's whammy, and player one's presses keep their
   timestamp instead of being judged at frame time.
+
+## 0.3.1
+
+A small release on top of 0.3: a Spanish translation and classic Guitar Hero
+fret handling for gamepads. It passes the desktop tests and the Switch
+cross-build. The items marked *(hardware)* still need a run on a console.
+
+### Spanish
+- Spanish joins English and Brazilian Portuguese in the language picker
+  (first launch and Options), shown as **Español**. Every string the game
+  translates has a Spanish line, hit ratings included. Contributed by
+  CHSDev360.
+- The "you can change it later in options" line on the language screen moved
+  down so it clears a third menu row.
+
+### Classic gamepad frets *(hardware)*
+- Single notes accept lower frets held under the target, like anchoring on a
+  guitar controller. Pressing the note's own fret hits it as before.
+- With the target fret held, pressing any lower fret re-strikes the same
+  single note, so fast repeated notes can be played by alternating lower
+  frets.
+- HOPO and tap notes can be completed by any fret change that leaves the
+  target as the highest held fret, so releasing a higher fret works as a
+  pull-off. HOPOs still need an active combo; taps do not.
+- Higher frets never count, and chords keep the exact-shape rule. A lower-fret
+  re-strike consumes that press, so one press still hits one note.
+  Contributed by aloumamae.
 
 ### Other
 - The title screen and the download user agent show the full version

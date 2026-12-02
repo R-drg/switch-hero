@@ -1,4 +1,4 @@
-# Switch Hero 0.3.1
+# Switch Hero 0.4
 
 A five-fret rhythm game for Nintendo Switch homebrew, written in C++17 and SDL2.
 It plays Clone Hero-style song folders, downloads charts from
@@ -435,7 +435,7 @@ you open the download screen. HTTPS uses the console's own SSL service, with
 the Let's Encrypt and Google Trust Services roots added on top, as older
 firmware lacks the newer ones Chorus Encore uses. "Secure connection refused"
 almost always means the console's date and time are wrong.
-Requests identify the game as `switch-hero/0.3.1`.
+Requests identify the game as `switch-hero/0.4.0`.
 
 ### Copying songs over FTP
 
