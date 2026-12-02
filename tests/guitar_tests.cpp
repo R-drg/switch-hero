@@ -106,5 +106,35 @@ int main() {
         check(!fret::seatBack(true, B), "orange fret does not leave the lobby");
         check(fret::seatBack(false, B) && !fret::seatBack(false, red), "pads back with B");
     }
+    {
+        // Rebinding: a button moves, and whatever slot had it takes the old one.
+        fret::Controls c;
+        check(fret::controlsValid(c), "default guitar layout is valid");
+        // Fortnite Festival-style pad: d-pad left/right, Y, X, A.
+        const int festival[5] = {13, 14, 2, 3, 1};
+        for (int i = 0; i < 5; ++i)
+            check(fret::assignControl(c, i, festival[i]), "festival fret binds");
+        check(c.frets == std::array<int, 5>{13, 14, 2, 3, 1}, "festival frets in place");
+        check(fret::controlsValid(c), "festival layout has no duplicates");
+        check(c.star != 3 && c.open != 1, "star power and open notes moved off X and A");
+        check(fret::fretsHeld((1ull << 13) | (1ull << 1), c.frets) == 0x11, "festival chord reads");
+        // Minus goes only to star power, and never gets pushed onto a fret.
+        check(fret::assignControl(c, fret::Controls::Star, 4) && c.star == 4, "Minus binds to star power");
+        check(!fret::assignControl(c, 0, 4), "Minus refused on a fret");
+        const auto before = c;
+        check(!fret::assignControl(c, 0, c.star) && c == before, "a swap that would put Minus on a fret is refused");
+        check(!fret::assignControl(c, 0, 6) && !fret::assignControl(c, 0, 11), "Plus and strum stay fixed");
+        // A strum follows the open-note button.
+        check(fret::strummed(1ull << 7, 7) && !fret::strummed(1ull << 1, 7), "open-note button strums");
+        check(fret::strummed(1ull << 11, 7), "strum bar still strums");
+        // Remapped guitar frets reach multiplayer seats and the lobby.
+        const std::array<int, 5> stock = {3, 2, 32, 1, 0};
+        check(fret::seatFrets(true, (1ull << 3) | (1ull << 0), {}, stock) == 0x11, "guitar seat uses its layout");
+        check(fret::seatAccept(true, 1ull << 3, stock[0]) && fret::seatBack(true, 1ull << 2, stock[1]),
+              "lobby follows the guitar layout");
+        fret::Controls broken;
+        broken.frets[1] = broken.frets[0];
+        check(!fret::controlsValid(broken), "duplicate buttons are caught");
+    }
     std::cout << "Wii guitar input tests passed\n";
 }

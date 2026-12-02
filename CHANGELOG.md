@@ -1,4 +1,46 @@
 # Changelog
+## Unreleased
+
+Fixes for the open issues: songs missing from the list, swapped guitar frets,
+rebindable star power and open notes, the SSL error on downloads, lyrics, and
+previews before downloading. It passes the desktop tests and the Switch
+cross-build. The items marked *(hardware)* still need a run on a console.
+
+### Song list *(hardware)*
+- One folder the console couldn't read stopped the whole scan, so every song
+  after it went missing (#8, #12, #15). Folders are now listed one at a time,
+  and a bad one is skipped on its own.
+- A folder the console reports as a file (its FAT archive bit is set, common
+  after copying from a computer) is listed as an unsupported song, and
+  selecting it explains the fix: Hekate's *Fix Archive Bit*, or copying over FTP.
+- Hidden folders (names starting with a dot) are no longer scanned.
+
+### Controls
+- Options → Controls rebinds **star power** and the **open-note** button as well
+  as the frets (#23). A, X and d-pad left/right can now be frets, so layouts
+  such as d-pad left, d-pad right, Y, X, A work (#24). Minus can be bound to
+  star power. A button that already had a job swaps with the one it replaces.
+- Wii guitar frets can be rebound too, for guitars whose buttons arrive
+  swapped (#9). The pad and the guitar keep separate layouts, and the guitar's
+  menu shortcuts and lobby join/leave follow its layout.
+- The in-song hint names the star power button actually bound.
+
+### Downloads *(hardware)*
+- **Preview before downloading** (#21): ZR (orange on a guitar) fetches the
+  highlighted chart into a hidden folder and plays it from its preview point.
+  Downloading it afterwards moves that copy into the library rather than
+  fetching it again.
+- Let's Encrypt (ISRG Root X1, X2, YE, YR) and Google Trust Services (GTS R1,
+  R4) roots are added to the console's own for each connection: Chorus
+  Encore's API now chains to ISRG Root X2, which older firmware doesn't carry
+  (#13). Certificate failures now say to check the console's date and time
+  instead of showing curl's message.
+
+### Lyrics
+- Songs with lyrics (`.chart` lyric events or the MIDI PART VOCALS track) show
+  the sung line over the highway, lit a syllable at a time (#14). Options →
+  Customize → Lyrics turns it off.
+
 ## 0.3.1
 
 A small release on top of 0.3: a Spanish translation and classic Guitar Hero

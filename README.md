@@ -192,6 +192,17 @@ several face buttons under one thumb.
 
 Holding Minus for two seconds returns to the song list from any screen.
 
+**Rebinding.** Options → Controls rebinds the five frets, **star power** and
+the **open-note** button (which also strums in strum mode). Press A on a row,
+then the button. Face buttons (A, B, X and Y), the shoulders, the triggers,
+d-pad left/right and the stick clicks can all go anywhere, so a layout like
+d-pad left, d-pad right, Y, X, A works. Minus is offered only for star power,
+and during a song it then fires star power instead of pausing (Plus still
+pauses). D-pad up/down stay the strum bar. A button that already had a job
+swaps with the one it replaces, so no button ever does two things. The pad and
+the Wii guitar keep separate layouts; the page edits the one the controller
+mode uses.
+
 B backs out of every menu. It's ignored wherever B is being pressed as a
 button rather than to leave: during a song and the resume count-in (it's the
 orange fret), while calibration is taking taps, while rebinding a fret, in the
@@ -228,10 +239,10 @@ panel:
 - **Audio / video sync:** calibrate audio, audio offset, calibrate video,
   visual offset, a timing overlay that shows average and worst frame times
   over each second (plus audio clock drift during a song), and film grain.
-- **Controls:** fret buttons, controller test, reset all options (press A
-  twice to confirm).
-- **Customize:** highway and note colours, with a live preview, and the
-  background video.
+- **Controls:** fret, star power and open-note buttons, controller test,
+  reset all options (press A twice to confirm).
+- **Customize:** highway and note colours, with a live preview, the
+  background video and lyrics.
 - **Language:** English or Português.
 
 On the results screen, **Y** switches to a section-by-section view.
@@ -306,7 +317,13 @@ rules, not a promise of exact Clone Hero score parity.
 ### Customization
 
 Options -> Customize picks the **highway** and the **note colors**, and turns
-the **background video** on or off.
+the **background video** and **lyrics** on or off.
+
+- **Lyrics (on by default):** for songs that chart them (`lyric` events in a
+  `.chart`, or the PART VOCALS track of a `notes.mid`), the line being sung
+  shows over the far end of the highway and lights up a syllable at a time.
+  Between phrases the next one shows dimmed just before it starts. Single
+  player only.
 
 - **Background video (off by default):** when a song folder has a
   `video.webm`, it plays full screen behind the highway, dimmed so the notes
@@ -332,15 +349,18 @@ can be seen moving before a song. Highways and colors mix freely.
 
 ### Wii guitar over Bluetooth
 
-Select **WII GUITAR** in Options → Gameplay → Controller mode. This uses fixed five-fret
-bindings, strum judgement, guitar menu shortcuts, Minus for star power and the
-whammy bar.
+Select **WII GUITAR** in Options → Gameplay → Controller mode. This uses the
+guitar's own five-fret layout, strum judgement, guitar menu shortcuts, Minus
+for star power and the whammy bar. If the frets come out swapped (a different
+MissionControl build sends them on other buttons), rebind them in Options →
+Controls: in guitar mode that page edits the guitar's layout, and the menu
+shortcuts (green confirm, red back) follow it.
 Bluetooth needs the supplied **MissionControl guitar-extension patch** from
 [`integrations/missioncontrol/`](integrations/missioncontrol/README.md).
 Installing the game alone, or using stock MissionControl, isn't enough.
 
 In multiplayer, any seat can hold a Wii guitar: guitar mode gives every seat
-the fixed fret layout and strum bar, green joins the lobby and red leaves it.
+the guitar fret layout and strum bar, green joins the lobby and red leaves it.
 In single player, guitar mode only takes over player one while a controller is
 connected there.
 Plus and Minus always respond from the normal controller, so guitar mode can't
@@ -387,6 +407,11 @@ charts. Only charts with a lead guitar part are listed.
 - **A** queues the selected chart for download (or takes it off the queue)
   into the songs folder, as `Artist - Name (Charter)`. Charts download one after
   another.
+- **ZR** (orange on a Wii guitar, V on a keyboard) previews the selected chart
+  before you download it: the chart is fetched into a hidden folder and plays
+  from its preview point. Press it again, or move on, to stop. Downloading a
+  chart you just previewed moves that copy into the library instead of
+  fetching it again.
 - **X** cancels everything: the download running and the queue.
 - **B** (or Minus) goes back. A running queue keeps downloading behind the
   menus, and its songs join the song list as they finish. If the queue is done,
@@ -406,7 +431,10 @@ downloads small (copy a `video.webm` into the song folder yourself to see
 one). The package's metadata becomes `song.ini`.
 
 The Switch needs an internet connection. Networking only starts the first time
-you open the download screen. HTTPS uses the console's own SSL service.
+you open the download screen. HTTPS uses the console's own SSL service, with
+the Let's Encrypt and Google Trust Services roots added on top, as older
+firmware lacks the newer ones Chorus Encore uses. "Secure connection refused"
+almost always means the console's date and time are wrong.
 Requests identify the game as `switch-hero/0.3.1`.
 
 ### Copying songs over FTP
@@ -453,8 +481,16 @@ songs/
     video.webm           (optional background video)
 ```
 
-Subfolders are scanned recursively, up to 16 levels deep. Standard file names
-are recognized case-insensitively. When both `notes.mid` and `notes.chart`
+Subfolders are scanned recursively, up to 16 levels deep; hidden folders
+(names starting with a dot) are skipped, and a folder that can't be read is
+skipped without hiding the songs after it. Standard file names
+are recognized case-insensitively.
+
+**Songs missing after copying from a computer?** The Switch reads a folder
+with the FAT *archive bit* set as a single file, so the song inside vanishes.
+The song list shows such folders as **unsupported song** with the fix: run
+Hekate's *Tools → Arch bit → Fix Archive Bit*, or copy the songs over FTP
+instead. When both `notes.mid` and `notes.chart`
 exist, **MIDI takes precedence**. Other chart file names must be renamed to
 `notes.chart`.
 

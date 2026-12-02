@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -30,6 +31,11 @@ class Downloader {
         // The chart downloading now (md5 and title), and those waiting, in order.
         std::string current, currentName;
         std::vector<std::string> queued;
+        // A chart fetched to listen to before downloading it (see preview()).
+        enum class Preview { None, Fetching, Ready, Failed } preview = Preview::None;
+        std::string previewMd5, previewError;
+        std::filesystem::path previewFolder; // the unpacked chart, once Ready
+        float previewProgress = 0;
         bool more() const { return int(results.size()) < found; }
     };
 
@@ -46,6 +52,12 @@ class Downloader {
     void download(const enchor::Chart &chart);
     // Takes a chart off the queue if it has not started.
     void unqueue(const std::string &md5);
+    // Fetches a chart into a hidden folder in the library so it can be heard
+    // before it is downloaded, on its own thread so it never waits behind the
+    // queue. A newer request replaces an older one. Downloading the previewed
+    // chart afterwards moves that folder into place instead of fetching it again.
+    void preview(const enchor::Chart &chart);
+    void stopPreview();
     // Abandons the download in progress.
     void cancel();
     // Abandons the download in progress and empties the queue.
@@ -79,6 +91,13 @@ class Downloader {
     void run();
     void runSearch(const Job &job);
     void runDownload(const Job &job);
+    void runPreview();
+    // Downloads a chart's .sng to `temp`; `progress` gets 0..1 and returns
+    // false to abort.
+    void fetchSng(const enchor::Chart &chart, const std::filesystem::path &temp,
+                  const std::function<bool(double, double)> &progress);
+    // Deletes leftover preview folders except `keep`; ones still open stay.
+    void clearPreviews(const std::filesystem::path &keep = {});
 
     std::filesystem::path library;
     mutable std::mutex mutex;
@@ -93,6 +112,11 @@ class Downloader {
     std::string artWanted;
     std::vector<std::pair<std::string, std::shared_ptr<const std::string>>> artCache;
     std::condition_variable artWake;
-    std::thread worker, artWorker;
+    // The chart wanted for previewing, and whether the worker has picked it up.
+    enchor::Chart previewWanted;
+    bool previewPending = false;
+    std::atomic<bool> previewStop{false};
+    std::condition_variable previewWake;
+    std::thread worker, artWorker, previewWorker;
 };
 } // namespace fret

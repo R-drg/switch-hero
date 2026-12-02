@@ -42,6 +42,25 @@ struct Section {
     double time = 0;
     std::string name;
 };
+// Sung words, a phrase (one line on screen) at a time, from a .chart's
+// "lyric" events or a MIDI's PART VOCALS track.
+struct Syllable {
+    Tick tick = 0;
+    double time = 0;
+    std::string text;      // cleaned of pitch and style markers
+    bool joinNext = false; // the word goes on in the next syllable: no space between
+};
+struct LyricPhrase {
+    Tick start = 0, end = 0;
+    double startTime = 0, endTime = 0;
+    std::vector<Syllable> syllables;
+    // The phrase as one line, and how many bytes of it are sung by `time`.
+    std::string line() const;
+    size_t sungBytes(double time) const;
+};
+// A raw lyric event as charted ("Hel-", "lo#", "+"): the text to show, or
+// empty for one that shows nothing (a pitch slide). Sets joinNext.
+std::string cleanSyllable(const std::string &raw, bool &joinNext);
 struct Song {
     fs::path folder, chart;
     std::string name, artist;
@@ -53,6 +72,7 @@ struct Song {
     std::vector<Tempo> tempos;
     std::vector<Track> tracks;
     std::vector<Section> sections; // sorted by time; empty when the chart names none
+    std::vector<LyricPhrase> lyrics; // in order; empty when the chart has none
     std::vector<fs::path> audio;
     // The background video, when the folder ships a video.webm, and how far
     // into it the song's audio starts: song.ini's video_start_time, in
@@ -84,6 +104,9 @@ struct SongBrief {
 struct FolderFiles {
     fs::path folder;
     std::vector<std::string> names, lowered;
+    // Set by findSongs for what looks like a song folder but reads as a file
+    // (see archiveBitError); it has no files, and peekSong reports why.
+    bool asFile = false;
     static FolderFiles list(const fs::path &folder); // empty if it cannot be read
     // Case-insensitive, as Clone Hero is. Empty when there is no such file.
     fs::path find(const std::string &name) const;
@@ -91,7 +114,10 @@ struct FolderFiles {
 };
 SongBrief peekSong(const FolderFiles &files);
 SongBrief peekSong(const fs::path &folder);
-// Every song folder under root, with its files, from a single walk.
+// Every song folder under root, with its files, from a single walk. A folder
+// that cannot be read is skipped without ending the walk. Entries with
+// asFile set are folders the console reports as files.
+extern const char *const archiveBitError;
 std::vector<FolderFiles> findSongs(const fs::path &root);
 std::vector<fs::path> scanSongs(const fs::path &root);
 // Deletes one song folder and everything in it. Refuses anything that is not
