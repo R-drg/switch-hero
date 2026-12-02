@@ -79,13 +79,17 @@ std::string timeText(double t) {
     return std::to_string(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + std::to_string(sec % 60);
 }
 uint64_t bit(int b) { return uint64_t(1) << b; }
-bool fretBindingAllowed(int b) {
-    return b == 0 || b == 2 || b == 7 || b == 8 || b == 9 || b == 10 || b == 13 || b == 14 || b == 32 ||
-           b == 33;
-}
 struct Settings {
-    std::array<int, 5> bindings = {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 32,
-                                   SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 33, SDL_CONTROLLER_BUTTON_A};
+    // Two layouts, so switching controller mode never loses the other one's
+    // buttons. The pad starts on L, ZL, R, ZR, B; the guitar on the patched
+    // MissionControl's transport. Both put star power on X and open notes on A.
+    Controls pad{{SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 32, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 33,
+                  SDL_CONTROLLER_BUTTON_A},
+                 3,
+                 1};
+    Controls guitar{};
+    Controls &controls() { return wiiGuitar ? guitar : pad; }
+    const Controls &controls() const { return wiiGuitar ? guitar : pad; }
     // A shorter lookahead puts fewer notes on the board at once; 1.8s packed
     // dense charts in far tighter than they could be read.
     double audioMs = 0, videoMs = 0, travel = 1.2;
@@ -115,6 +119,7 @@ struct Settings {
     // A song's video.webm behind the highway. Off by default: decoding video
     // is the heaviest thing the game can ask of the console.
     bool backgroundVideo = false;
+    bool lyrics = true; // the sung line over the far end of the highway, for songs that chart one
     void load(const fs::path &path) {
         std::ifstream f(path);
         std::string line;
@@ -154,6 +159,8 @@ struct Settings {
                 filmGrain = v != 0;
             if (k == "background_video")
                 backgroundVideo = v != 0;
+            if (k == "lyrics")
+                lyrics = v != 0;
             if (k == "sort_mode")
                 sortMode = whole(v, 0, 2);
             if (k == "hit_window")
@@ -178,15 +185,23 @@ struct Settings {
                 part = whole(v, 0, 4);
             if (k == "difficulty")
                 difficulty = whole(v, 0, 3);
-            for (int i = 0; i < 5; ++i)
-                if (k == "fret" + std::to_string(i) && v >= 0 && v <= 33 && int(v) == v &&
-                    fretBindingAllowed(int(v)))
-                    bindings[i] = int(v);
+            // Checked as a whole below: a damaged layout goes back to its default.
+            for (auto [prefix, c] : {std::pair{"", &pad}, std::pair{"guitar_", &guitar}}) {
+                if (v < 0 || v > 33 || int(v) != v)
+                    break;
+                for (int i = 0; i < 5; ++i)
+                    if (k == prefix + std::string("fret") + std::to_string(i))
+                        c->frets[size_t(i)] = int(v);
+                if (k == prefix + std::string("star"))
+                    c->star = int(v);
+                if (k == prefix + std::string("open"))
+                    c->open = int(v);
+            }
         }
-        auto sorted = bindings;
-        std::sort(sorted.begin(), sorted.end());
-        if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
-            bindings = Settings{}.bindings;
+        if (!controlsValid(pad))
+            pad = Settings{}.pad;
+        if (!controlsValid(guitar))
+            guitar = Settings{}.guitar;
     }
     void save(const fs::path &path) {
         std::ofstream f(path);
@@ -198,13 +213,16 @@ struct Settings {
           << "\nfilm_grain " << filmGrain
           << "\nsort_mode " << sortMode << "\nhit_window " << hitWindow << "\nmusic_volume " << musicVolume
           << "\nsfx_volume " << sfxVolume << "\nhighway " << highway << "\npalette " << palette << "\nrumble " << rumble
-          << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << '\n';
+          << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << "\nlyrics " << lyrics << '\n';
         if (language >= 0)
             f << "language " << language << '\n';
         if (!lastSong.empty())
             f << "last_song " << lastSong << '\n';
-        for (int i = 0; i < 5; ++i)
-            f << "fret" << i << ' ' << bindings[i] << '\n';
+        for (auto [prefix, c] : {std::pair{"", &pad}, std::pair{"guitar_", &guitar}}) {
+            for (int i = 0; i < 5; ++i)
+                f << prefix << "fret" << i << ' ' << c->frets[size_t(i)] << '\n';
+            f << prefix << "star " << c->star << '\n' << prefix << "open " << c->open << '\n';
+        }
     }
 };
 std::string bindingName(int n) {
@@ -243,6 +261,20 @@ std::string bindingName(int n) {
     if (n == 33)
         return "RT";
 #endif
+    if (n == 4)
+        return "MINUS";
+    if (n == 7)
+        return "LS";
+    if (n == 8)
+        return "RS";
+    if (n == 11)
+        return "UP";
+    if (n == 12)
+        return "DOWN";
+    if (n == 13)
+        return "LEFT";
+    if (n == 14)
+        return "RIGHT";
     return "BTN " + std::to_string(n);
 }
 class Controller {
@@ -589,6 +621,18 @@ struct Loaded {
     std::string error;
     look::Image art;
 };
+// Where a song's preview starts: song.ini's preview_start_time, or 30% in,
+// and never so late that less than ten seconds are left.
+double previewPoint(const Song &song) {
+    double at = song.duration * .3;
+    if (auto it = song.metadata.find("preview_start_time"); it != song.metadata.end())
+        try {
+            if (const double ms = std::stod(it->second); ms > 0)
+                at = ms / 1000;
+        } catch (const std::exception &) {
+        }
+    return std::clamp(at, 0.0, std::max(0.0, song.duration - 10));
+}
 Loaded loadEntry(fs::path folder) {
     Loaded l;
     l.folder = std::move(folder);
@@ -1066,7 +1110,7 @@ void highway(const Song &song, const Session &session, const Settings &settings,
         const float luma = .3f * lc.r + .59f * lc.g + .11f * lc.b;
         auto label = body(16, alpha(luma < 110 ? mix(lc, {255, 255, 255, 255}, .55f) : lc, .85f));
         label.align = Align::Center;
-        text(xx(l + .5f, bottom), edge + 2, bindingName(settings.wiiGuitar ? wiiGuitarBindings[l] : settings.bindings[l]),
+        text(xx(l + .5f, bottom), edge + 2, bindingName(settings.controls().frets[size_t(l)]),
              label);
     }
     // Fire sits above the fret buttons; sustain flames first so bursts flare over them.
@@ -1205,7 +1249,7 @@ void menu(float cx, float y, float spacing, const std::vector<std::string> &item
 
 // The options screens: a short list of categories, each opening its own page,
 // so every setting sits under a name that says what it is for.
-enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo };
+enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics };
 struct OptionRow {
     Opt id;
     int fret = 0;
@@ -1291,6 +1335,8 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
         else
             rows.push_back({Opt::BackgroundVideo, 0, tr("Background video"), tr("OFF"),
                             tr("This build has no video support."), false});
+        rows.push_back({Opt::Lyrics, 0, tr("Lyrics"), tr(s.lyrics ? "ON" : "OFF"),
+                        tr("Shows the words over the highway as they are sung, for songs that have them."), true});
     } else if (page == 5) {
         // Each language is shown in its own name, so a player who cannot read
         // the current one still recognises theirs.
@@ -1298,11 +1344,15 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
                         lang::nativeName(lang::Language(std::max(0, s.language))),
                         tr("Menus and messages. Song titles stay as they are."), true});
     } else {
-        static const char *const names[] = {"Green fret", "Red fret", "Yellow fret", "Blue fret", "Orange fret"};
-        for (int i = 0; i < 5; ++i)
-            rows.push_back({Opt::Fret, i, tr(names[i]),
-                            bindingName(s.wiiGuitar ? wiiGuitarBindings[size_t(i)] : s.bindings[size_t(i)]),
-                            tr(s.wiiGuitar ? "Fixed in Wii guitar mode." : "Press A, then the button or trigger to use.")});
+        // Pad and guitar keep separate layouts; this page edits the one the
+        // controller mode uses.
+        static const char *const names[] = {"Green fret", "Red fret", "Yellow fret", "Blue fret", "Orange fret",
+                                            "Star power", "Open notes"};
+        const Controls &c = s.controls();
+        for (int i = 0; i < Controls::Slots; ++i)
+            rows.push_back({Opt::Fret, i, tr(names[i]), bindingName(c.slot(i)),
+                            tr(s.wiiGuitar ? "Press green, then the guitar button to use. Fixes swapped frets."
+                                           : "Press A, then the button or trigger to use.")});
         rows.push_back({Opt::Test, 0, tr("Controller test"), tr("TO OPEN"),
                         tr("Shows every button the game sees. Use it when a fret or guitar is not responding."), false, a});
         rows.push_back({Opt::Reset, 0, tr("Reset all options"), confirmReset ? tr("AGAIN TO CONFIRM") : "",
@@ -1904,6 +1954,9 @@ int main(int argc, char **argv) {
         std::string query;
         bool typing = false; // desktop only; the Switch uses the system keyboard
         size_t downloadRow = 0;
+        // The chart being listened to on the download screen (its md5), and why
+        // the last one would not play.
+        std::string listenMd5, listenError;
         int downloadsSeen = 0;
         // Cover of the highlighted chart: requested once the cursor rests on it,
         // decoded off the main thread, then uploaded here.
@@ -2281,10 +2334,10 @@ int main(int argc, char **argv) {
                         if (smokeGuitar)
                             SDL_JoystickSetVirtualButton(virtualPad, 11, 1);
                         else if (note.mask == 32)
-                            SDL_JoystickSetVirtualButton(virtualPad, 1, 1);
+                            SDL_JoystickSetVirtualButton(virtualPad, settings.controls().open, 1);
                         for (int l = 0; l < 5; ++l)
                             if (note.mask & (1 << l)) {
-                                int b = settings.wiiGuitar ? wiiGuitarBindings[l] : settings.bindings[l];
+                                int b = settings.controls().frets[size_t(l)];
                                 if (b >= 32)
                                     SDL_JoystickSetVirtualAxis(virtualPad, b - 28, 32767);
                                 else
@@ -2358,8 +2411,13 @@ int main(int argc, char **argv) {
             // While calibration is taking taps the guitar is an instrument, not a menu.
             bool guitarMenu = settings.wiiGuitar && screen != Screen::Playing &&
                               !(screen == Screen::Calibrate && !calibration.done());
-            accept = accept || (guitarMenu && press(9));
-            back = back || (guitarMenu && press(32));
+            // The guitar's menu shortcuts follow its fret layout, so a guitar
+            // whose buttons arrive elsewhere still gets green confirm, red back.
+            const Controls &ctl = settings.controls();
+            const int greenFret = settings.guitar.frets[0], redFret = settings.guitar.frets[1],
+                      yellowFret = settings.guitar.frets[2], blueFret = settings.guitar.frets[3];
+            accept = accept || (guitarMenu && press(greenFret));
+            back = back || (guitarMenu && press(redFret));
             // B backs out of menus, as everywhere else on the Switch (button 0 is
             // the B position on both backends). Not where B is a fret: during
             // play and the resume count-in, while calibration takes taps, while
@@ -2369,12 +2427,12 @@ int main(int argc, char **argv) {
             const bool bBacks = !settings.wiiGuitar && screen != Screen::Playing && screen != Screen::Countdown &&
                                 !(screen == Screen::Calibrate && !calibration.done()) && remapping < 0 && !diagnostics;
             back = back || (bBacks && press(0));
-            bool secondary = press(2) || (guitarMenu && press(10));
-            uint8_t frets = settings.wiiGuitar ? wiiGuitarFrets(buttons) : 0;
+            bool secondary = press(2) || (guitarMenu && press(yellowFret));
+            uint8_t frets = fretsHeld(buttons, ctl.frets);
             SDL_Scancode fretKeys[] = {SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D, SDL_SCANCODE_F,
                                        SDL_SCANCODE_G};
             for (int i = 0; i < 5; ++i)
-                if ((!settings.wiiGuitar && (buttons & bit(settings.bindings[i]))) || keys[fretKeys[i]])
+                if (keys[fretKeys[i]])
                     frets |= uint8_t(1 << i);
             auto openDownloads = [&]() {
                 audio.playSfx(Sfx::Select, .7f);
@@ -2502,8 +2560,9 @@ int main(int argc, char **argv) {
                                pDown = seatPress(12) || (p == 0 && key(SDL_SCANCODE_DOWN)),
                                pLeft = seatPress(13) || (p == 0 && key(SDL_SCANCODE_LEFT)),
                                pRight = seatPress(14) || (p == 0 && key(SDL_SCANCODE_RIGHT)),
-                               pAccept = seatAccept(settings.wiiGuitar, hit) || (p == 0 && key(SDL_SCANCODE_RETURN)),
-                               pBack = seatBack(settings.wiiGuitar, hit) || (p == 0 && key(SDL_SCANCODE_ESCAPE));
+                               pAccept = seatAccept(settings.wiiGuitar, hit, greenFret) ||
+                                         (p == 0 && key(SDL_SCANCODE_RETURN)),
+                               pBack = seatBack(settings.wiiGuitar, hit, redFret) || (p == 0 && key(SDL_SCANCODE_ESCAPE));
                     auto &seat = seats[p];
                     if (!seat.joined) {
                         // Player one cannot leave: backing out of the lobby is
@@ -2618,7 +2677,7 @@ int main(int argc, char **argv) {
             } else if (screen == Screen::Library) {
                 // In Wii guitar mode X is the guitar's Minus (the patch maps it
                 // there for star power), so only the blue fret deletes.
-                if (!entries.empty() && ((!settings.wiiGuitar && press(3)) || (guitarMenu && press(33)) ||
+                if (!entries.empty() && ((!settings.wiiGuitar && press(3)) || (guitarMenu && press(blueFret)) ||
                                          key(SDL_SCANCODE_DELETE) ||
                                          key(SDL_SCANCODE_X))) {
                     confirmDelete = true, deleteRow = 0;
@@ -2669,7 +2728,7 @@ int main(int argc, char **argv) {
                         jumpLabel = tr(groupOf(entries[selected])), jumpShownAt = now();
                         audio.playSfx(Sfx::Move);
                     }
-                    if (press(settings.wiiGuitar ? 0 : 33) || key(SDL_SCANCODE_Z)) {
+                    if (press(settings.wiiGuitar ? settings.guitar.frets[4] : 33) || key(SDL_SCANCODE_Z)) {
                         settings.sortMode = (settings.sortMode + 1) % 3;
                         sortEntries(); // the same song stays selected
                         jumpLabel = tr(sortNames[settings.sortMode]), jumpShownAt = now();
@@ -2692,7 +2751,7 @@ int main(int argc, char **argv) {
                 if (screen == Screen::Library && (press(6) || key(SDL_SCANCODE_O)))
                     openDownloads();
             } else if (screen == Screen::Select) {
-                if ((!settings.wiiGuitar && press(3)) || (guitarMenu && press(33)) || key(SDL_SCANCODE_N)) {
+                if ((!settings.wiiGuitar && press(3)) || (guitarMenu && press(blueFret)) || key(SDL_SCANCODE_N)) {
                     settings.noFail = !settings.noFail;
                     audio.playSfx(Sfx::Toggle);
                 }
@@ -2812,6 +2871,24 @@ int main(int argc, char **argv) {
                         downloadRow = (downloadRow + count + (down ? 1 : -1)) % count;
                         audio.playSfx(Sfx::Move);
                     }
+                    // ZR (orange on a guitar) fetches the chart to listen to before
+                    // downloading it, or stops listening.
+                    if (count && ((!settings.wiiGuitar && press(33)) || (guitarMenu && press(settings.guitar.frets[4])) ||
+                                  key(SDL_SCANCODE_V))) {
+                        const auto &chart = downloads.results[downloadRow];
+                        listenError.clear();
+                        if (listenMd5 == chart.md5) {
+                            listenMd5.clear();
+                            downloader->stopPreview();
+                            audio.playSfx(Sfx::Back);
+                        } else if (owned[downloadRow])
+                            audio.playSfx(Sfx::Back); // already in the list, where it previews anyway
+                        else {
+                            listenMd5 = chart.md5;
+                            downloader->preview(chart);
+                            audio.playSfx(Sfx::Select, .7f);
+                        }
+                    }
                     // Fetch the next page before the player reaches the end of this one.
                     if (count && downloadRow + 4 >= count && downloads.more())
                         downloader->nextPage();
@@ -2827,11 +2904,19 @@ int main(int argc, char **argv) {
                             downloader->unqueue(chart.md5);
                             audio.playSfx(Sfx::Toggle);
                         } else {
+                            // Downloading what is being heard: the preview's folder
+                            // moves into the list, so let go of its files first.
+                            if (listenMd5 == chart.md5) {
+                                if (previewActive)
+                                    audio.stop();
+                                previewActive = false;
+                                listenMd5.clear();
+                            }
                             downloader->download(chart);
                             audio.playSfx(Sfx::Select);
                         }
                     }
-                    if (((!settings.wiiGuitar && press(3)) || (guitarMenu && press(33)) || key(SDL_SCANCODE_X)) &&
+                    if (((!settings.wiiGuitar && press(3)) || (guitarMenu && press(blueFret)) || key(SDL_SCANCODE_X)) &&
                         (!downloads.current.empty() || !downloads.queued.empty())) {
                         downloader->cancelAll();
                         audio.playSfx(Sfx::Back);
@@ -2851,6 +2936,10 @@ int main(int argc, char **argv) {
                         screen = downloadReturn;
                         retire(downloadArt);
                         artUrl.clear();
+                        if (!listenMd5.empty()) {
+                            listenMd5.clear();
+                            downloader->stopPreview();
+                        }
                         if (downloads.current.empty() && downloads.queued.empty()) {
                             // Pick up what was downloaded, and land on the newest one.
                             if (downloads.downloads != downloadsSeen) {
@@ -2879,25 +2968,30 @@ int main(int argc, char **argv) {
                     screen = optionsReturn;
                 };
                 if (remapping >= 0) {
-                    if (back)
+                    // The first allowed button pressed takes the slot; one that
+                    // already had a job swaps with it. Minus is a button to bind
+                    // only for star power, and cancels otherwise; Plus always cancels.
+                    int got = -1;
+                    for (int b = 0; b <= 33 && got < 0; ++b)
+                        if (press(b) && controlAllowed(b, remapping))
+                            got = b;
+                    if (got >= 0) {
+                        Controls &c = settings.controls();
+                        const Controls before = c;
+                        if (assignControl(c, remapping, got)) {
+                            message.clear();
+                            for (int j = 0; j < Controls::Slots; ++j)
+                                if (j != remapping && c.slot(j) != before.slot(j))
+                                    message = tr("Swapped: {} is now on {}", bindingName(c.slot(j)),
+                                                 optionRows(optionsPage, settings, false)[size_t(j)].label);
+                            if (!message.empty())
+                                goodNews = message;
+                            audio.playSfx(Sfx::Toggle, .8f);
+                        } else
+                            message = tr("That button cannot go there");
                         remapping = -1;
-                    else if (pressed) {
-                        for (int b = 0; b <= 33; ++b)
-                            if (press(b) && fretBindingAllowed(b)) {
-                                bool duplicate = false;
-                                for (int i = 0; i < 5; ++i)
-                                    if (i != remapping && settings.bindings[i] == b)
-                                        duplicate = true;
-                                if (duplicate)
-                                    message = tr("Already assigned to another fret");
-                                else {
-                                    settings.bindings[remapping] = b;
-                                    message.clear();
-                                    remapping = -1;
-                                }
-                                break;
-                            }
-                    }
+                    } else if (back || pause)
+                        remapping = -1;
                 } else if (diagnostics) {
                     if (back || accept) {
                         diagnostics = false; // the panel closes first
@@ -3001,6 +3095,13 @@ int main(int argc, char **argv) {
                                 audio.playSfx(Sfx::Toggle, .8f);
                         }
                         break;
+                    case Opt::Lyrics:
+                        if (delta || accept) {
+                            settings.lyrics = !settings.lyrics;
+                            if (accept)
+                                audio.playSfx(Sfx::Toggle, .8f);
+                        }
+                        break;
                     case Opt::BackgroundVideo:
                         if ((delta || accept) && BackgroundVideo::supported()) {
                             settings.backgroundVideo = !settings.backgroundVideo;
@@ -3024,7 +3125,7 @@ int main(int argc, char **argv) {
                         }
                         break;
                     case Opt::Fret:
-                        if (accept && !settings.wiiGuitar) {
+                        if (accept) {
                             audio.playSfx(Sfx::Select, .7f);
                             remapping = row.fret;
                         }
@@ -3117,8 +3218,9 @@ int main(int argc, char **argv) {
                         previousSeatButtons[seat] = held;
                         // Any seat may hold a guitar, so guitar mode gives every
                         // seat the fixed guitar frets and the strum bar.
-                        const uint8_t playerFrets = seatFrets(settings.wiiGuitar, held, settings.bindings);
-                        if (hit & bit(3))
+                        const uint8_t playerFrets =
+                            seatFrets(settings.wiiGuitar, held, settings.pad.frets, settings.guitar.frets);
+                        if (hit & bit(ctl.star))
                             (*multi)[i].activate();
                         // Kept for the render: the highway lights the fret a
                         // player is holding from this, so without it their
@@ -3126,7 +3228,7 @@ int main(int argc, char **argv) {
                         seatFretsNow[i] = playerFrets;
                         auto &p = (*multi)[i];
                         p.whammy(seatWhammy, time);
-                        p.update(time, playerFrets, strummed(hit), bool(hit & bit(1)),
+                        p.update(time, playerFrets, strummed(hit, ctl.open), bool(hit & bit(ctl.open)),
                                  seatPressTime(time, seatStamp));
                         // One screech per fumble, and the rate limit is shared:
                         // four players dropping notes at once would otherwise
@@ -3219,20 +3321,21 @@ int main(int argc, char **argv) {
                 }
             } else if (screen == Screen::Playing) {
                 double time = songTime();
-                if (pause || back) {
+                // Minus pauses unless it was bound to star power; Plus always does.
+                if (pause || (back && !(ctl.star == 4 && press(4)))) {
                     frozen = time;
                     audio.pause(true);
                     audio.playSfx(Sfx::Back);
                     screen = Screen::Paused;
                 } else {
-                    if (press(3) || key(SDL_SCANCODE_LSHIFT))
+                    if (press(ctl.star) || key(SDL_SCANCODE_LSHIFT))
                         session->activate();
                     // On a keyboard, holding W wobbles a virtual bar.
                     if (keys[SDL_SCANCODE_W])
                         whammyInput = float(.5 + .5 * std::sin(now() * 25));
                     session->whammy(whammyInput, time);
-                    session->update(time, frets, up || down || press(1) || key(SDL_SCANCODE_SPACE),
-                                    press(1) || key(SDL_SCANCODE_SPACE), pressTime(time));
+                    session->update(time, frets, up || down || press(ctl.open) || key(SDL_SCANCODE_SPACE),
+                                    press(ctl.open) || key(SDL_SCANCODE_SPACE), pressTime(time));
                     if (time < runStart) {
                         // Count the song (or the practice loop) in with drumstick clicks.
                         const int count = int(std::ceil(runStart - time));
@@ -3530,14 +3633,7 @@ int main(int argc, char **argv) {
                     previewActive = false, previewFolder.clear(); // loop from the start point
                 if (!previewActive && song && folder != previewFolder && now() - selectionChangedAt > .6) {
                     previewFolder = folder;
-                    double at = song->duration * .3;
-                    if (auto it = song->metadata.find("preview_start_time"); it != song->metadata.end())
-                        try {
-                            if (const double ms = std::stod(it->second); ms > 0)
-                                at = ms / 1000;
-                        } catch (const std::exception &) {
-                        }
-                    at = std::clamp(at, 0.0, std::max(0.0, song->duration - 10));
+                    const double at = previewPoint(*song);
                     if (previewLoading.valid())
                         stalePreviews.push_back(std::move(previewLoading));
                     previewLoadingFolder = folder;
@@ -3560,6 +3656,56 @@ int main(int argc, char **argv) {
                     } catch (const std::exception &) {
                         // A song that cannot preview still plays or reports its
                         // error when started; the list just stays quiet.
+                    }
+                }
+                if (previewActive)
+                    audio.setSongGain(float(std::clamp(std::min(age / 1.0, (26.5 - age) / 1.5), 0.0, 1.0)));
+            } else if (screen == Screen::Download && downloader && !ftpRunning()) {
+                // A chart heard before it is downloaded: the downloader fetches it
+                // into a hidden folder, and it plays from its preview point.
+                const std::string rowMd5 =
+                    downloadRow < downloads.results.size() ? downloads.results[downloadRow].md5 : std::string();
+                if (!listenMd5.empty() && listenMd5 != rowMd5) {
+                    listenMd5.clear(); // the cursor moved on
+                    downloader->stopPreview();
+                }
+                if (previewActive && previewFolder != listenMd5) {
+                    audio.stop();
+                    previewActive = false;
+                    previewFolder.clear();
+                }
+                const double age = now() - previewStartedAt;
+                if (previewActive && age > 26.5) {
+                    // Once through is enough; the fetched chart stays ready to download.
+                    audio.stop();
+                    previewActive = false;
+                    listenMd5.clear();
+                }
+                if (!listenMd5.empty() && !previewActive && previewFolder != listenMd5 &&
+                    downloads.preview == Downloader::View::Preview::Ready && downloads.previewMd5 == listenMd5) {
+                    previewFolder = listenMd5;
+                    if (previewLoading.valid())
+                        stalePreviews.push_back(std::move(previewLoading));
+                    previewLoadingFolder = listenMd5;
+                    previewLoading = std::async(std::launch::async, [folder = downloads.previewFolder] {
+                        runInBackground();
+                        const Song heard = loadSong(folder);
+                        return Audio::prepare(heard.audio, heard.duration + heard.offset, previewPoint(heard));
+                    });
+                }
+                if (previewLoading.valid() &&
+                    previewLoading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    try {
+                        auto prepared = previewLoading.get();
+                        if (previewLoadingFolder == listenMd5 && !listenMd5.empty()) {
+                            audio.setSongGain(0);
+                            audio.playPrepared(std::move(prepared));
+                            previewActive = true;
+                            previewStartedAt = now();
+                        }
+                    } catch (const std::exception &e) {
+                        if (previewLoadingFolder == listenMd5)
+                            listenError = e.what(), listenMd5.clear();
                     }
                 }
                 if (previewActive)
@@ -4001,11 +4147,12 @@ int main(int argc, char **argv) {
                 plate(60, 166, 1160, 462);
                 // A plate row: LED, name on the left, value on the right.
                 // `edge` is where the row ends: narrower beside the Customize preview.
+                float rowBand = 50; // the highlight's height, trimmed when rows sit closer
                 auto optionRow = [&](float y, bool on, const std::string &label, const std::string &value,
                                      const std::string &note, bool arrows, const std::string &glyph = "",
                                      float edge = 1200) {
                     if (on) {
-                        rect(80, y - 10, edge - 80, 50, {0, 0, 0, 120});
+                        rect(80, y + 15 - rowBand / 2, edge - 80, rowBand, {0, 0, 0, 120});
                         glow(98, y + 14, 34, 34, alpha(ink::acid, .8f));
                     }
                     look::disc(98, y + 14, 6, 6, on ? ink::acid : SDL_Color{44, 46, 54, 255},
@@ -4038,7 +4185,9 @@ int main(int argc, char **argv) {
                                                                    : "Save and go back.");
                 } else {
                     const auto rows = optionRows(optionsPage, settings, confirmReset);
-                    const float spacing = rows.size() > 6 ? 50 : rows.size() > 5 ? 56 : 70;
+                    // Controls has nine rows: they close up to stay above the help line.
+                    const float spacing = rows.size() > 8 ? 41 : rows.size() > 6 ? 50 : rows.size() > 5 ? 56 : 70;
+                    rowBand = std::min(50.0f, spacing);
                     const bool customizing = optionsPage == CustomizePage;
                     for (int i = 0; i < int(rows.size()); ++i) {
                         const auto &r = rows[size_t(i)];
@@ -4091,7 +4240,9 @@ int main(int argc, char **argv) {
                     }
                     help = rows[size_t(std::clamp(settingRow, 0, int(rows.size()) - 1))].help;
                 }
-                if (remapping >= 0)
+                if (remapping == Controls::Star)
+                    help = tr("Press the button for star power. Plus cancels.");
+                else if (remapping >= 0)
                     help = tr("Press the button or trigger for this fret. Minus cancels.");
                 // Help for the selected row, engraved along the bottom of the plate.
                 rect(84, 566, 1112, 1, {0, 0, 0, 150});
@@ -4134,7 +4285,7 @@ int main(int argc, char **argv) {
                         if (normalized & bit(b))
                             pressed += (pressed.empty() ? "" : " ") + bindingName(b);
                     lines.push_back({tr("buttons seen by the game"), pressed.empty() ? tr("none") : pressed});
-                    const uint8_t testFrets = settings.wiiGuitar ? wiiGuitarFrets(normalized) : frets;
+                    const uint8_t testFrets = frets;
                     std::string fretText;
                     const char *fretNames[] = {"green", "red", "yellow", "blue", "orange"};
                     for (int i = 0; i < 5; ++i)
@@ -4342,6 +4493,24 @@ int main(int argc, char **argv) {
                         otherStyle.maxWidth = 460;
                         text(744, 568, tr("also has {} (not playable)", others), otherStyle);
                     }
+                    // Listening before downloading.
+                    std::string heard;
+                    SDL_Color heardInk = ink::dim;
+                    if (!listenError.empty() && listenMd5.empty())
+                        heard = tr("cannot preview: {}", listenError), heardInk = ink::blood;
+                    else if (listenMd5 == c.md5 && previewActive)
+                        heard = tr("previewing"), heardInk = ink::acid;
+                    else if (listenMd5 == c.md5 && downloads.previewMd5 == c.md5) {
+                        if (downloads.preview == Downloader::View::Preview::Failed)
+                            heard = tr("cannot preview: {}", tr(downloads.previewError)), heardInk = ink::blood;
+                        else
+                            heard = tr("fetching preview {}%", int(downloads.previewProgress * 100));
+                    }
+                    if (!heard.empty()) {
+                        auto hs = body(15, heardInk);
+                        hs.maxWidth = 460;
+                        text(744, 586, heard, hs);
+                    }
                 }
                 if (results.empty() && downloads.state == Downloader::State::Idle && downloads.error.empty()) {
                     auto none = body(22, ink::dim);
@@ -4374,6 +4543,8 @@ int main(int argc, char **argv) {
                     std::vector<std::pair<std::string, std::string>> items = {
                         {glyphAccept, tr(downloads.current.empty() && downloads.queued.empty() ? "DOWNLOAD" : "QUEUE")},
                         {glyphAlt, tr("SEARCH")},
+                        {settings.wiiGuitar ? fretGlyph(4) : std::string("ZR"),
+                         tr(listenMd5.empty() ? "PREVIEW" : "STOP")},
                         {"+", tr("FTP")},
                         {glyphBack, tr("BACK")}};
                     if (!downloads.current.empty() || !downloads.queued.empty())
@@ -4740,6 +4911,43 @@ int main(int argc, char **argv) {
                 text(46, 96, song->artist + "  /  " + tr(session->track->instrument) + " " +
                                  tr(difficultyName(session->track->difficulty)),
                      body(17, ink::dim));
+                if (settings.lyrics && !song->lyrics.empty()) {
+                    // The phrase being sung, lit up to the syllable, on a dark band
+                    // over the far end of the board; between phrases, the next one
+                    // shows dimmed a moment before it starts.
+                    const double lt = time - settings.videoMs / 1000;
+                    const LyricPhrase *phrase = nullptr;
+                    bool upcoming = false;
+                    for (const auto &ph : song->lyrics) {
+                        if (ph.startTime - .05 <= lt && lt < ph.endTime) {
+                            phrase = &ph;
+                            break;
+                        }
+                        if (ph.startTime > lt) {
+                            if (ph.startTime - lt < 1.5)
+                                phrase = &ph, upcoming = true;
+                            break;
+                        }
+                    }
+                    if (phrase) {
+                        const std::string line = phrase->line();
+                        const size_t sung = upcoming ? 0 : phrase->sungBytes(lt);
+                        float size = 30;
+                        const float widest = 720;
+                        if (const float w = measure(line, Face::Body, size); w > widest)
+                            size = std::max(16.0f, size * widest / w);
+                        const float w = measure(line, Face::Body, size), x = 640 - w / 2;
+                        rect(x - 18, 136, w + 36, size + 16, {0, 0, 0, 150});
+                        const std::string done = line.substr(0, sung), rest = line.substr(sung);
+                        auto litStyle = body(size, ink::acid);
+                        litStyle.glow = alpha(ink::acid, .5f);
+                        if (!done.empty())
+                            text(x, 142, done, litStyle);
+                        if (!rest.empty())
+                            text(x + measure(done, Face::Body, size), 142, rest,
+                                 body(size, upcoming ? ink::faint : SDL_Color{232, 234, 240, 255}));
+                    }
+                }
                 {
                     auto t = body(19, ink::dim);
                     t.align = Align::Right;
@@ -4877,9 +5085,12 @@ int main(int argc, char **argv) {
                 // Sits in the corner the vignette darkens most, so it needs to start
                 // brighter than ink::faint to stay readable through the grade.
                 text(46, 686,
-                     tr(settings.wiiGuitar ? "Plus pause    strum with no frets for open notes    Minus star power"
-                        : settings.gamepad ? "Plus pause    any fret hits open notes    X star power"
-                                           : "Plus pause    strum with no frets for open notes    X star power"),
+                     tr(settings.wiiGuitar || !settings.gamepad
+                            ? "Plus pause    strum with no frets for open notes    {} star power"
+                            : "Plus pause    any fret hits open notes    {} star power",
+                        // The patched MissionControl sends the guitar's own Minus as X.
+                        settings.wiiGuitar && settings.guitar.star == 3 ? std::string(tr("Minus"))
+                                                                        : bindingName(settings.controls().star)),
                      body(16, ink::dim));
                 if (screen == Screen::Countdown) {
                     // The frozen board stays visible so the player can see what is coming.

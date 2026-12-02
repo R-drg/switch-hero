@@ -2,6 +2,7 @@
 #include "lang.hpp"
 #include "library.hpp"
 #include "scores.hpp"
+#include <algorithm>
 #include <fstream>
 #include <cmath>
 #include <iostream>
@@ -197,6 +198,113 @@ int main(int argc, char **argv) {
         near(stems.videoStart, -1.5, "video_start_time is read in milliseconds");
         check(a.video.empty() && a.videoStart == 0, "no video, and a bad start time is ignored");
         check(scanSongs(root).size() == 8, "recursive song scan");
+        {
+            // Lyrics: syllables are cleaned, joined into words, grouped into
+            // phrases, and lit up to the syllable being sung.
+            bool join = false;
+            check(cleanSyllable("Hel-", join) == "Hel" && join, "a trailing dash joins the next syllable");
+            check(cleanSyllable("lo#", join) == "lo" && !join, "pitch markers are dropped");
+            check(cleanSyllable("well=", join) == "well-" && join, "an equals sign shows a hyphen");
+            check(cleanSyllable("+", join).empty(), "a slide shows nothing");
+            check(cleanSyllable("<color=#f00>red</color>", join) == "red", "rich text tags are dropped");
+            const fs::path dir = root / "lyrics-test";
+            fs::remove_all(dir);
+            fs::create_directories(dir);
+            std::ofstream(dir / "song.ogg") << "x";
+            std::ofstream(dir / "notes.chart") << R"([Song]
+{
+  Resolution = 192
+}
+[SyncTrack]
+{
+  0 = B 120000
+}
+[Events]
+{
+  0 = E "phrase_start"
+  0 = E "lyric Hel-"
+  96 = E "lyric lo"
+  192 = E "lyric world"
+  288 = E "lyric +"
+  384 = E "phrase_end"
+  768 = E "lyric Loose"
+  864 = E "lyric words"
+  3000 = E "lyric later"
+}
+[ExpertSingle]
+{
+  0 = N 0 0
+}
+)";
+            auto lyr = loadSong(dir);
+            check(lyr.lyrics.size() == 3, "a marked phrase, then unmarked words split at a pause");
+            check(lyr.lyrics[0].line() == "Hello world" && lyr.lyrics[1].line() == "Loose words",
+                  "syllables join into words");
+            near(lyr.lyrics[0].startTime, 0, "phrase start time");
+            near(lyr.lyrics[0].endTime, 1, "phrase end time");
+            check(lyr.lyrics[0].sungBytes(-.1) == 0 && lyr.lyrics[0].sungBytes(.1) == 3 &&
+                      lyr.lyrics[0].sungBytes(.3) == 5 && lyr.lyrics[0].sungBytes(.6) == 11,
+                  "the sung part grows a syllable at a time");
+            // The same lyrics from a MIDI's PART VOCALS track.
+            auto vlq = [](uint32_t v) {
+                std::string out(1, char(v & 127));
+                while (v >>= 7)
+                    out.insert(out.begin(), char((v & 127) | 128));
+                return out;
+            };
+            auto meta = [&](uint32_t delta, int type, const std::string &text) {
+                return vlq(delta) + char(0xff) + char(type) + vlq(uint32_t(text.size())) + text;
+            };
+            auto track = [](const std::string &events) {
+                const std::string body = events + std::string("\x00\xff\x2f\x00", 4);
+                const uint32_t n = uint32_t(body.size());
+                return std::string("MTrk") + char(n >> 24) + char(n >> 16) + char(n >> 8) + char(n) + body;
+            };
+            const std::string tempo = meta(0, 0x51, std::string("\x07\xa1\x20", 3));
+            const std::string guitar = meta(0, 3, "PART GUITAR") + std::string("\x00\x90\x60\x64\x60\x80\x60\x00", 8);
+            const std::string vocals = meta(0, 3, "PART VOCALS") + std::string("\x00\x90\x69\x64", 4) +
+                                       meta(0, 5, "Hel-") + meta(96, 5, "lo") + meta(96, 1, "[idle]") +
+                                       meta(0, 5, "world") + vlq(192) + std::string("\x80\x69\x00", 3);
+            fs::remove(dir / "notes.chart");
+            std::ofstream(dir / "notes.mid", std::ios::binary)
+                << std::string("MThd\x00\x00\x00\x06\x00\x01\x00\x03\x00\xc0", 14) + track(tempo) + track(guitar) +
+                       track(vocals);
+            auto mid = loadSong(dir);
+            check(mid.lyrics.size() == 1 && mid.lyrics[0].line() == "Hello world", "MIDI lyrics, minus stage directions");
+            near(mid.lyrics[0].endTime, 1, "MIDI phrase from note 105");
+            fs::remove_all(dir);
+        }
+        {
+            // The walk: a folder that cannot be read is skipped, not the end of
+            // the walk, and a "file" named like a song folder (how the console
+            // shows a folder with the archive bit set) is listed with the fix.
+            const fs::path lib = root / "walk-test";
+            fs::remove_all(lib);
+            for (const char *song : {"A - One", "B - Locked/Inner", "C - Three", "Pack/D - Four", "Mr. Big - Five"}) {
+                fs::create_directories(lib / song);
+                std::ofstream(lib / song / "notes.chart") << "x";
+            }
+            std::ofstream(lib / "E - Archived") << "";
+            std::ofstream(lib / "pack.zip") << "";
+            std::ofstream(lib / "._A - One") << "";
+            std::ofstream(lib / "Pack" / "readme.txt") << "";
+            fs::permissions(lib / "B - Locked", fs::perms::none);
+            std::error_code denied;
+            const bool locked = !fs::is_directory(lib / "B - Locked" / "Inner", denied); // root reads everything
+            auto found = findSongs(lib);
+            fs::permissions(lib / "B - Locked", fs::perms::owner_all);
+            std::vector<std::string> names, files;
+            for (const auto &f : found)
+                (f.asFile ? files : names).push_back(fs::relative(f.folder, lib).generic_string());
+            check(names.size() == (locked ? 4u : 5u) && names.front() == "A - One" && names.back() == "Pack/D - Four",
+                  "an unreadable folder does not end the walk");
+            check(files == std::vector<std::string>{"E - Archived"}, "a folder-looking file is flagged, others are not");
+            const auto brief = peekSong(*std::find_if(found.begin(), found.end(), [](auto &f) { return f.asFile; }));
+            check(brief.error == archiveBitError && brief.name == "E - Archived", "the flagged folder says how to fix it");
+            rejects([&] { loadSong(lib / "E - Archived"); }, "a flagged folder cannot be loaded");
+            check(scanSongs(lib).size() == 5, "scanSongs lists only real folders");
+            fs::remove_all(lib);
+        }
         {
             // The song list cache: unchanged folders reuse what was read before,
             // changed ones are read again, and the file round-trips.

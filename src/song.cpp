@@ -211,11 +211,115 @@ static bool chartTrack(const std::string &section, std::string &instrument, int 
         }
     return false;
 }
+std::string cleanSyllable(const std::string &raw, bool &joinNext) {
+    std::string t = trim(raw);
+    // Clone Hero rich text such as <color=#f00> is not part of the word.
+    std::string plain;
+    for (size_t i = 0; i < t.size(); ++i) {
+        if (t[i] == '<') {
+            const auto close = t.find('>', i);
+            if (close != std::string::npos) {
+                i = close;
+                continue;
+            }
+        }
+        plain += t[i];
+    }
+    t = plain;
+    joinNext = false;
+    if (t == "+")
+        return {}; // a pitch slide on the syllable before
+    // Trailing "-" carries the word into the next syllable; "=" does too but
+    // shows a real hyphen. The rest are pitch and style markers to drop.
+    if (!t.empty() && t.back() == '-')
+        joinNext = true, t.pop_back();
+    else if (!t.empty() && t.back() == '=')
+        joinNext = true, t.back() = '-';
+    std::string out;
+    for (char c : t) {
+        if (c == '#' || c == '^' || c == '*' || c == '%' || c == '$' || c == '/' || c == '"' || c == '+')
+            continue;
+        out += c == '_' ? ' ' : c;
+    }
+    // "\xc2\xa7" (section sign) ties two syllables under one note: a space.
+    for (size_t at; (at = out.find("\xc2\xa7")) != std::string::npos;)
+        out.replace(at, 2, " ");
+    return trim(out);
+}
+std::string LyricPhrase::line() const {
+    std::string out;
+    for (size_t i = 0; i < syllables.size(); ++i) {
+        out += syllables[i].text;
+        if (!syllables[i].joinNext && i + 1 < syllables.size())
+            out += ' ';
+    }
+    return out;
+}
+size_t LyricPhrase::sungBytes(double time) const {
+    size_t bytes = 0, sung = 0;
+    for (size_t i = 0; i < syllables.size(); ++i) {
+        bytes += syllables[i].text.size();
+        if (syllables[i].time <= time)
+            sung = bytes;
+        if (!syllables[i].joinNext && i + 1 < syllables.size())
+            ++bytes;
+    }
+    return sung;
+}
+// Builds phrases from words and phrase markers, both sorted by tick. Words
+// outside any marked phrase (or a chart with no markers at all) are grouped
+// at pauses of more than a beat and a half, or every eight words.
+static void buildLyrics(Song &s, std::vector<std::pair<Tick, std::string>> words, std::vector<Phrase> phrases) {
+    std::stable_sort(words.begin(), words.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    std::sort(phrases.begin(), phrases.end(), [](const Phrase &a, const Phrase &b) { return a.start < b.start; });
+    size_t p = 0;
+    LyricPhrase *open = nullptr; // always s.lyrics.back() when set
+    bool openMarked = false;
+    auto finishOpen = [&] {
+        if (open && open->syllables.empty())
+            s.lyrics.pop_back();
+        open = nullptr;
+    };
+    for (const auto &[tick, raw] : words) {
+        bool join = false;
+        std::string text = cleanSyllable(raw, join);
+        if (text.empty())
+            continue; // a pitch slide: nothing to show
+        while (p < phrases.size() && phrases[p].end <= tick)
+            ++p;
+        const bool marked = p < phrases.size() && phrases[p].start <= tick;
+        if (marked) {
+            if (!open || !openMarked || open->start != phrases[p].start) {
+                finishOpen();
+                s.lyrics.emplace_back();
+                s.lyrics.back().start = phrases[p].start, s.lyrics.back().end = phrases[p].end;
+                open = &s.lyrics.back(), openMarked = true;
+            }
+        } else {
+            const Tick gap = s.resolution * 3 / 2;
+            if (!open || openMarked || tick - open->syllables.back().tick > gap || open->syllables.size() >= 8) {
+                finishOpen();
+                s.lyrics.emplace_back();
+                s.lyrics.back().start = s.lyrics.back().end = tick;
+                open = &s.lyrics.back(), openMarked = false;
+            }
+            open->end = tick + s.resolution; // held a beat past the last word
+        }
+        open->syllables.push_back({tick, 0, std::move(text), join});
+    }
+    finishOpen();
+    // The last syllable of a phrase never runs into the next phrase.
+    for (auto &phrase : s.lyrics)
+        phrase.syllables.back().joinNext = false;
+}
 static void parseChart(Song &s, std::map<std::string, RawTrack> &tracks) {
     std::istringstream f(readText(s.chart));
     std::string line, section;
     size_t lineNo = 0;
     bool resolution = false;
+    std::vector<std::pair<Tick, std::string>> chartWords;
+    std::vector<Phrase> chartPhrases;
+    Tick phraseOpen = -1;
     while (std::getline(f, line)) {
         ++lineNo;
         line = trim(line);
@@ -250,6 +354,20 @@ static void parseChart(Song &s, std::map<std::string, RawTrack> &tracks) {
             text = unquote(text);
             if (type == "E" && (lower(text).rfind("section ", 0) == 0 || lower(text).rfind("prc_", 0) == 0))
                 s.sections.push_back({integer(k), 0, prettySection(text)});
+            // tick = E "phrase_start", E "lyric Hel-", E "phrase_end"
+            if (type == "E") {
+                const std::string l = lower(text);
+                if (l.rfind("lyric ", 0) == 0)
+                    chartWords.push_back({integer(k), text.substr(6)});
+                else if (l == "phrase_start") {
+                    if (phraseOpen >= 0)
+                        chartPhrases.push_back({phraseOpen, integer(k)});
+                    phraseOpen = integer(k);
+                } else if (l == "phrase_end" && phraseOpen >= 0) {
+                    chartPhrases.push_back({phraseOpen, integer(k)});
+                    phraseOpen = -1;
+                }
+            }
             continue;
         }
         std::string inst;
@@ -286,6 +404,7 @@ static void parseChart(Song &s, std::map<std::string, RawTrack> &tracks) {
     }
     if (!resolution)
         throw std::runtime_error(".chart is missing Song/Resolution");
+    buildLyrics(s, std::move(chartWords), std::move(chartPhrases));
 }
 class MidiReader {
     const std::string &s;
@@ -441,6 +560,20 @@ static void parseMidi(Song &s, std::map<std::string, RawTrack> &tracks) {
                 if (l.rfind("section ", 0) == 0 || l.rfind("section_", 0) == 0 || l.rfind("prc_", 0) == 0)
                     s.sections.push_back({at, 0, prettySection(t)});
             }
+        if (name == "PART VOCALS") {
+            // Lyrics are lyric (or plain text) events; "[...]" are stage
+            // directions. Notes 105 and 106 mark the phrases.
+            std::vector<std::pair<Tick, std::string>> words;
+            for (auto &[at, text] : texts)
+                if (!text.empty() && text.front() != '[')
+                    words.push_back({at, text});
+            std::vector<Phrase> phrases;
+            for (const auto &n : notes)
+                if (n.pitch == 105 || n.pitch == 106)
+                    phrases.push_back({n.start, n.end});
+            buildLyrics(s, std::move(words), std::move(phrases));
+            continue;
+        }
         auto ni = names.find(name);
         if (ni == names.end())
             continue;
@@ -528,6 +661,11 @@ static void finish(Song &s, std::map<std::string, RawTrack> &raw) {
     }
     for (auto &section : s.sections)
         section.time = s.seconds(section.tick);
+    for (auto &phrase : s.lyrics) {
+        phrase.startTime = s.seconds(phrase.start), phrase.endTime = s.seconds(phrase.end);
+        for (auto &syllable : phrase.syllables)
+            syllable.time = s.seconds(syllable.tick);
+    }
     std::stable_sort(s.sections.begin(), s.sections.end(), [](const Section &a, const Section &b) { return a.tick < b.tick; });
     s.offset = s.metadata.count("delay")    ? decimal(s.metadata.at("delay")) / 1000
                : s.metadata.count("offset") ? decimal(s.metadata.at("offset"))
@@ -688,6 +826,8 @@ static void audioFiles(Song &s, const FolderFiles &files) {
         throw std::runtime_error("No song audio found (OGG/Opus/MP3/FLAC/WAV)");
 }
 Song loadSong(const fs::path &folder) {
+    if (std::error_code ec; fs::is_regular_file(folder, ec))
+        throw std::runtime_error(archiveBitError);
     if (!fs::is_directory(folder))
         throw std::runtime_error("Song folder does not exist: " + folder.string());
     Song s;
@@ -726,6 +866,10 @@ SongBrief peekSong(const FolderFiles &files) {
     const fs::path &folder = files.folder;
     SongBrief brief;
     brief.name = folder.filename().string();
+    if (files.asFile) {
+        brief.error = archiveBitError;
+        return brief;
+    }
     Song probe;
     probe.folder = folder;
     const bool midi = !files.find("notes.mid").empty();
@@ -765,36 +909,74 @@ SongBrief peekSong(const FolderFiles &files) {
     }
     return brief;
 }
+namespace {
+// A folder the console reports as a file: Horizon reads a directory with the
+// FAT archive bit set as one "concatenation file", so songs copied from a
+// computer can vanish into what looks like a file. Real files have a short
+// extension; a song folder's name usually has none, or a "." mid-title
+// ("Mr. Big - ...") that leaves a long one with spaces.
+bool looksLikeFolder(const std::string &name) {
+    if (name.empty() || name[0] == '.')
+        return false; // dotfiles: ._ AppleDouble, .DS_Store, our own temp files
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos)
+        return true;
+    const std::string ext = name.substr(dot + 1);
+    return ext.empty() || ext.size() > 5 || ext.find(' ') != std::string::npos;
+}
+} // namespace
+const char *const archiveBitError =
+    "The console sees this song folder as a file: its archive bit is set, which happens when files are copied "
+    "from a computer. Fix it with Hekate (Tools > Arch bit > Fix Archive Bit), or copy the song over FTP.";
 std::vector<FolderFiles> findSongs(const fs::path &root) {
     std::error_code ec;
     if (!fs::is_directory(root, ec))
         return {};
-    // One walk lists every folder once, and each folder's files are kept, so
-    // reading a song's title afterwards needs no second listing.
-    std::map<fs::path, FolderFiles> folders;
-    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-    while (it != end) {
-        if (it.depth() > 16)
-            it.disable_recursion_pending();
-        if (it->is_regular_file(ec)) {
-            auto &f = folders[it->path().parent_path()];
-            f.folder = it->path().parent_path();
-            f.add(it->path().filename().string());
-        }
-        it.increment(ec);
-        if (ec)
-            ec.clear();
-    }
+    // Each folder is listed once and its files kept, so reading a song's title
+    // afterwards needs no second listing. Folders are walked one at a time
+    // rather than with recursive_directory_iterator, which ends the whole walk
+    // at the first folder it cannot read: one bad folder used to hide every
+    // song listed after it.
     std::vector<FolderFiles> songs;
-    for (auto &[path, files] : folders)
+    std::vector<std::pair<fs::path, int>> pending{{root, 0}};
+    while (!pending.empty()) {
+        auto [dir, depth] = std::move(pending.back());
+        pending.pop_back();
+        FolderFiles files;
+        files.folder = dir;
+        std::vector<fs::path> folders, odd;
+        std::error_code e;
+        for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, e), end; !e && it != end;
+             it.increment(e)) {
+            std::error_code te;
+            const std::string name = it->path().filename().string();
+            if (it->is_regular_file(te)) { // the listing carries the type; no extra stat
+                files.add(name);
+                if (looksLikeFolder(name))
+                    odd.push_back(it->path());
+            } else if (depth < 16 && name[0] != '.' && !it->is_symlink(te) && it->is_directory(te))
+                folders.push_back(it->path()); // hidden folders (previews, .Trashes) are not songs
+        }
         if (!files.find("notes.chart").empty() || !files.find("notes.mid").empty())
             songs.push_back(std::move(files));
+        else
+            for (auto &path : odd) {
+                FolderFiles f;
+                f.folder = std::move(path);
+                f.asFile = true;
+                songs.push_back(std::move(f));
+            }
+        for (auto &f : folders)
+            pending.emplace_back(std::move(f), depth + 1);
+    }
+    std::sort(songs.begin(), songs.end(), [](const FolderFiles &a, const FolderFiles &b) { return a.folder < b.folder; });
     return songs;
 }
 std::vector<fs::path> scanSongs(const fs::path &root) {
     std::vector<fs::path> out;
     for (auto &f : findSongs(root))
-        out.push_back(std::move(f.folder));
+        if (!f.asFile)
+            out.push_back(std::move(f.folder));
     return out;
 }
 void deleteSong(const fs::path &root, const fs::path &folder) {
