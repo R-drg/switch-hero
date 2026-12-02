@@ -1,5 +1,8 @@
 #include "audio.hpp"
 #include "background.hpp"
+#include "stage.hpp"
+#include "career.hpp"
+#include "duel.hpp"
 #include "calibration.hpp"
 #include "clock.hpp"
 #include "downloader.hpp"
@@ -102,6 +105,7 @@ struct Settings {
     // to lose. Split-screen multiplies everything else on screen, so this is
     // the first switch to reach for when frames drop.
     bool filmGrain = true;
+    bool stage = true; // the band, lights and crowd behind the highway
     int sortMode = 0;           // song list order: 0 title, 1 artist, 2 best stars
     int hitWindow = 1;          // 0 strict, 1 normal, 2 lenient
     // Volumes run 0 to 10.
@@ -161,6 +165,8 @@ struct Settings {
                 backgroundVideo = v != 0;
             if (k == "lyrics")
                 lyrics = v != 0;
+            if (k == "stage")
+                stage = v != 0;
             if (k == "sort_mode")
                 sortMode = whole(v, 0, 2);
             if (k == "hit_window")
@@ -210,7 +216,7 @@ struct Settings {
         f << "audio_ms " << audioMs << "\nvideo_ms " << videoMs << "\ntravel " << travel << "\ngamepad "
           << gamepad << "\nwii_guitar " << wiiGuitar << "\nno_fail " << noFail << "\npart " << part
           << "\ndifficulty " << difficulty << "\nlefty " << lefty << "\ntiming_overlay " << timingOverlay
-          << "\nfilm_grain " << filmGrain
+          << "\nfilm_grain " << filmGrain << "\nstage " << stage
           << "\nsort_mode " << sortMode << "\nhit_window " << hitWindow << "\nmusic_volume " << musicVolume
           << "\nsfx_volume " << sfxVolume << "\nhighway " << highway << "\npalette " << palette << "\nrumble " << rumble
           << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << "\nlyrics " << lyrics << '\n';
@@ -1249,7 +1255,7 @@ void menu(float cx, float y, float spacing, const std::vector<std::string> &item
 
 // The options screens: a short list of categories, each opening its own page,
 // so every setting sits under a name that says what it is for.
-enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics };
+enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage };
 struct OptionRow {
     Opt id;
     int fret = 0;
@@ -1323,6 +1329,8 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
                         tr("The moving speckle over the picture. Turn it off first if frames drop."), true});
     } else if (page == CustomizePage) {
         auto of = [](int i, size_t n) { return std::to_string(i + 1) + " / " + std::to_string(n); };
+        rows.push_back({Opt::Stage, 0, tr("Stage"), tr(s.stage ? "ON" : "OFF"),
+                        tr("The band, lights and crowd behind the highway. Off shows the plain wall."), true});
         rows.push_back({Opt::Highway, 0, tr("Highway"), tr(highwayThemes[size_t(s.highway)].name),
                         tr("The board the notes run down. Frets, rails and the far end change with it."), true, "",
                         of(s.highway, highwayThemes.size())});
@@ -1389,10 +1397,10 @@ int main(int argc, char **argv) {
         if (R_FAILED(romfsInit()))
             std::cerr << "Switch Hero: RomFS unavailable; falling back to sdmc fonts\n";
         const std::string home = "sdmc:/switch/switch-hero";
-        fs::path root = home + "/songs", config = home + "/settings.cfg", scoresPath = home + "/scores.cfg",
-                 libraryPath = home + "/library.cache";
+        fs::path root = home + "/songs", config = home + "/settings.cfg", scoresPath = home + "/scores.cfg", careerPath = home + "/career.cfg",
+                 bandPath = home + "/band.cfg", libraryPath = home + "/library.cache";
 #else
-        fs::path root = "songs", config = "settings.cfg", scoresPath = "scores.cfg", libraryPath = "library.cache";
+        fs::path root = "songs", config = "settings.cfg", scoresPath = "scores.cfg", careerPath = "career.cfg", bandPath = "band.cfg", libraryPath = "library.cache";
 #endif
         bool inspect = false, smoke = false, smokeGuitar = false, smokeVideo = false, timing = false, checkGemsOnly = false;
         std::string bakeGemsTo;
@@ -1576,6 +1584,74 @@ int main(int argc, char **argv) {
         }
         Scores scores;
         scores.load(scoresPath);
+        // Career mode: progress, cash and the shop. See career.hpp.
+        career::Career career;
+        career.load(careerPath);
+        bool careerRun = false;     // the song playing was started from the career
+        size_t careerTier = 0, careerSong = 0, shopRow = 0;
+        int careerSetup = -1;       // >= 0 while a new career picks its difficulty
+        unsigned careerSeed = unsigned(SDL_GetTicks());
+        std::string careerBand, careerNews, careerCash;
+        double careerNewsAt = -1e9;
+        bool careerHadEncore = false, careerHadNext = false;
+        // A rival duel in progress (career only). See duel.hpp.
+        std::unique_ptr<duel::Duel> duelState;
+        int duelRival = -1;
+        bool duelRun = false;
+        uint8_t duelLastFrets = 0;
+        int duelOutcome = 0; // 1 won, -1 lost, 0 still playing
+        // `career` holds the band career (band.cfg) instead of the solo one while this is set.
+        bool bandCareer = false;
+        // What a multiplayer run is: the old split-screen versus, a band career
+        // gig, a band against a rival, or players battling each other.
+        enum class MultiMode { Versus, Band, BandDuel, Battle };
+        MultiMode multiMode = MultiMode::Versus;
+        bool battleRun = false;  // started from the Battle menu: nothing is paid or unlocked
+        size_t battleRow = 0;
+        int battleBand = 0;      // Battle menu: 0 alone against the rival, 1 as a band
+        // Attacks in multiplayer, per board: the one it is under, the ones in hand.
+        std::array<duel::Effect, Controller::maxPlayers> seatFx{};
+        std::array<int, Controller::maxPlayers> seatArmed{};
+        std::array<duel::Attack, Controller::maxPlayers> seatThrown{};
+        std::array<double, Controller::maxPlayers> seatThrownAt{}, seatStruckAt{};
+        std::array<uint8_t, Controller::maxPlayers> seatLastFrets{};
+        std::array<int, Controller::maxPlayers> seatStars{};
+        std::array<int, Controller::maxPlayers> seatFrom{}; // Battle: who threw the attack a board is under
+        double lastRivalStrike = -1e9;
+        size_t rivalTarget = 0; // the board the rival's last attack went to
+        int bandStarsNow = 0, battleWinner = -1;
+        auto attackMode = [&]() { return multiMode == MultiMode::BandDuel || multiMode == MultiMode::Battle; };
+        auto careerFile = [&]() { return bandCareer ? bandPath : careerPath; };
+        // Puts the solo or the band career in `career`.
+        auto useCareer = [&](bool band) {
+            if (band != bandCareer || !career.active) {
+                bandCareer = band;
+                career.load(careerFile());
+                career.bandMode = band;
+            }
+        };
+        // What the band wears on stage: the equipped shop items, or one being previewed.
+        auto dress = [&](stage::Cues &c, const career::Item *preview) {
+            auto colour = [&](const std::string &id, unsigned fallback) {
+                const career::Item *i = career::findItem(id);
+                return i ? i->color : fallback;
+            };
+            c.guitarColor = colour(career.guitar, 0x1f9e99), c.jacketColor = colour(career.jacket, 0x1a1a1c);
+            c.pyro = career.pyro && career.owns("stage-pyro");
+            if (preview && preview->kind == career::Item::Guitar)
+                c.guitarColor = preview->color;
+            else if (preview && preview->kind == career::Item::Jacket)
+                c.jacketColor = preview->color;
+            else if (preview)
+                c.pyro = true, c.power = true;
+        };
+        auto saveCareer = [&]() {
+            try {
+                career.save(careerFile());
+            } catch (const std::exception &e) {
+                SDL_Log("Switch Hero: %s", e.what());
+            }
+        };
         // How the last finished run compared with the stored best.
         bool newBest = false;
         int previousBest = -1;
@@ -1618,7 +1694,7 @@ int main(int argc, char **argv) {
             settings.backgroundVideo = true;
         Audio audio;
         audio.start(); // interface sounds work from the song list onward
-        enum class Screen { Language, Main, Library, Select, Playing, Paused, Countdown, Results, Settings, Calibrate, Download, Sections, Lobby };
+        enum class Screen { Language, Main, Library, Select, Playing, Paused, Countdown, Results, Settings, Calibrate, Download, Sections, Lobby, Career, Shop, Battle };
         // The first start asks for a language before anything else.
         Screen screen = settings.language < 0 ? Screen::Language : Screen::Main;
         int languageRow = int(lang::current());
@@ -2078,11 +2154,101 @@ int main(int argc, char **argv) {
         // The solo call-out's second line ("+2,300"), and the last solo shown.
         std::string calloutSub;
         double shownSoloAt = -1e9, lastMissRumble = -1e9;
+        // The final boss's song: Shout at the Devil when the library has it,
+        // otherwise the heaviest chart the library has.
+        auto bossSong = [&](const std::vector<career::Tier> &tiers) {
+            for (const auto &e : entries) {
+                std::string n = e.name;
+                for (auto &ch : n)
+                    ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                if (e.error.empty() && n.find("shout at the devil") != std::string::npos)
+                    return career::Gig{e.folder.filename().string(), e.name, e.artist, -1};
+            }
+            career::Gig heaviest;
+            for (const auto &t : tiers)
+                for (const auto &g : t.songs)
+                    if (heaviest.folder.empty() || g.rating > heaviest.rating)
+                        heaviest = g;
+            return heaviest;
+        };
+        // Setlists for a new (or rebuilt) career; a band career saves its boss's
+        // song for the Inferno instead of a venue.
+        auto buildTiers = [&](int difficulty) {
+            std::vector<std::pair<fs::path, std::pair<std::string, std::string>>> pool;
+            // Band careers and Expert careers end in the Inferno, against Lived.
+            const bool inferno = bandCareer || difficulty == 3;
+            career::Gig boss;
+            if (inferno)
+                boss = bossSong({});
+            for (const auto &e : entries)
+                if (e.error.empty() && (boss.folder.empty() || e.folder.filename().string() != boss.folder))
+                    pool.push_back({e.folder, {e.name, e.artist}});
+            auto tiers = career::buildSetlists(pool, difficulty);
+            if (inferno && !tiers.empty()) {
+                if (boss.folder.empty())
+                    boss = bossSong(tiers);
+                career::addFinalBoss(tiers, boss);
+            }
+            return tiers;
+        };
+        // A rival is open in the Battle menu once a career has reached them.
+        career::Career soloSave, bandSave;
+        auto rivalReached = [&](const career::Career &c, int r) {
+            if (c.beaten.count(r))
+                return true;
+            for (size_t t = 0; t < c.tiers.size(); ++t)
+                if (c.tiers[t].rival == r && c.duelOpen(scores, t))
+                    return true;
+            return false;
+        };
+        auto rivalSong = [&](const career::Career &c, int r) {
+            for (const auto &t : c.tiers)
+                if (t.rival == r)
+                    return t.duel;
+            return career::Gig{};
+        };
+        auto openBattle = [&]() {
+            // Read both careers as they are on the card, whichever one `career` holds.
+            if (bandCareer)
+                bandSave = career, soloSave.load(careerPath);
+            else
+                soloSave = career, bandSave.load(bandPath);
+            bandSave.bandMode = true;
+            battleRow = std::min<size_t>(battleRow, duel::rivals().size());
+            screen = Screen::Battle;
+        };
+        // The Battle menu lists rivals in the order a career meets them, Lived last.
+        auto battleRival = [&](size_t row) {
+            static const int order[7] = {0, 1, 2, 4, 5, 6, duel::finalBoss};
+            return row < 7 ? order[row] : -1;
+        };
+        auto battleOpen = [&](int r) {
+            const bool band = duel::rivals()[size_t(r)].bandOnly;
+            return rivalReached(bandSave, r) || (!band && rivalReached(soloSave, r));
+        };
         // Fresh run state shared by a whole song and each practice loop.
         auto newRun = [&]() {
             session = std::make_unique<Session>(*song, song->tracks[trackIndex]);
             session->gamepadMode = settings.gamepad && !settings.wiiGuitar;
-            session->noFail = settings.noFail || practiceMode;
+            session->noFail = (settings.noFail || practiceMode) && !duelRun;
+            duelState.reset();
+            duelOutcome = 0;
+#ifndef __SWITCH__
+            if (const char *d = std::getenv("SWITCH_HERO_DUEL"))
+                duelRun = true, duelRival = std::atoi(d) % 7, session->noFail = true;
+#endif
+            if (duelRun)
+                duelState = std::make_unique<duel::Duel>(*session->track, duelRival, uint32_t(SDL_GetTicks()));
+#ifndef __SWITCH__
+            if (const char *fx = std::getenv("SWITCH_HERO_DUEL_FX"); fx && duelState) {
+                const std::string f = fx;
+                auto &e = duelState->onPlayer;
+                e.kind = f == "lefty" ? duel::Attack::Lefty : f == "speed" ? duel::Attack::Speed
+                       : f == "blackout" ? duel::Attack::Blackout : duel::Attack::String;
+                e.from = 0, e.until = 1e9, e.lane = 1, e.presses = 4;
+                duelState->armed = 1;
+            }
+#endif
             session->window = Session::windowFor(session->track->difficulty, settings.hitWindow);
             if (practiceMode)
                 session->startAt(practiceFrom);
@@ -2144,11 +2310,105 @@ int main(int argc, char **argv) {
                     if (partIndex(lobbyParts[i]) == settings.part)
                         s.partRow = int(i);
                 s.diffRow = nearestDifficulty(*song, lobbyParts.empty() ? std::string() : lobbyParts[size_t(s.partRow)],
-                                              settings.difficulty);
+                                              careerRun ? career.difficulty : settings.difficulty);
             }
             lobbyRow = 0;
             message.clear();
             screen = Screen::Lobby;
+        };
+        // Multiplayer attacks: a band throws at the rival, battlers at each other.
+        auto throwAttack = [&](size_t i, double time) {
+            --seatArmed[i];
+            if (multiMode == MultiMode::BandDuel && duelState) {
+                duelState->armed = 1;
+                seatThrown[i] = duelState->fire(time), seatThrownAt[i] = time;
+                // An attack also pulls any bandmate who dropped out back in.
+                for (size_t k = 0; k < multi->size(); ++k)
+                    if (multi->isOut(k))
+                        multi->out[k] = 0, (*multi)[k].meter = MultiSession::reviveMeter, multi->savedAt = time;
+                audio.playSfx(Sfx::StarPower);
+                return;
+            }
+            // Battle: it lands on the leader among the others still standing.
+            int target = -1;
+            for (size_t k = 0; k < multi->size(); ++k)
+                if (k != i && !multi->isOut(k) && (target < 0 || (*multi)[k].score > (*multi)[size_t(target)].score))
+                    target = int(k);
+            if (target < 0)
+                return;
+            duel::Effect e;
+            e.kind = duel::pickAttack(uint64_t(time * 1000) * 4 + i);
+            e.from = time, e.until = time + duel::Duel::attackLife;
+            if (e.kind == duel::Attack::String)
+                e.lane = int(uint64_t(time * 977) % 3), e.presses = duel::Duel::stringPresses,
+                e.until = time + duel::Duel::attackLife * 1.5;
+            seatFx[size_t(target)] = e, seatFrom[size_t(target)] = int(i), seatStruckAt[size_t(target)] = time;
+            auto &victim = (*multi)[size_t(target)];
+            victim.meter = std::max(0.0, victim.meter - duel::Duel::attackDamage * .75);
+            seatThrown[i] = e.kind, seatThrownAt[i] = time;
+            audio.playSfx(Sfx::StarPower);
+        };
+        // Where a multiplayer run goes back to.
+        auto multiHome = [&]() { return careerRun ? Screen::Career : battleRun ? Screen::Battle : Screen::Library; };
+        // The end of a band or battle run: stars, the winner, and what the career makes of it.
+        auto finishMulti = [&](bool failed) {
+            std::vector<int> stars;
+            for (size_t i = 0; i < multi->size(); ++i) {
+                seatStars[i] = failed ? 0 : starsFor((*multi)[i].accuracy(), false);
+                stars.push_back(seatStars[i]);
+            }
+            bandStarsNow = failed ? 0 : career::bandAverage(stars);
+            if (multiMode == MultiMode::Battle) {
+                // The last one standing, or the fullest meter, then the best score.
+                battleWinner = 0;
+                for (size_t i = 1; i < multi->size(); ++i) {
+                    const auto &a = (*multi)[i], &b = (*multi)[size_t(battleWinner)];
+                    const bool aIn = !multi->isOut(i), bIn = !multi->isOut(size_t(battleWinner));
+                    if (std::make_tuple(aIn, a.meter, a.score) > std::make_tuple(bIn, b.meter, b.score))
+                        battleWinner = int(i);
+                }
+                return;
+            }
+            const bool isDuel = multiMode == MultiMode::BandDuel && duelState;
+            if (isDuel)
+                duelOutcome = !failed && (duelState->rivalOut() || multi->bandMeter() >= duelState->rivalMeter) ? 1 : -1;
+            if (!careerRun || careerTier >= career.tiers.size())
+                return;
+            const auto &tier = career.tiers[careerTier];
+            careerCash.clear(), careerNewsAt = now();
+            if (isDuel) {
+                const auto &rv = duel::rivals()[size_t(duelRival)];
+                if (duelOutcome > 0) {
+                    if (!career.beaten.count(duelRival)) {
+                        career.beaten.insert(duelRival);
+                        const int prize = career::Career::duelPrize(duelRival);
+                        career.cash += prize;
+                        careerCash = tr("+${} prize", grouped(prize));
+                    }
+                    if (duelRival == duel::finalBoss)
+                        careerNews = tr("{} sent {} back downstairs. Legends forever!", career.band, rv.name);
+                    else if (careerTier + 1 < career.tiers.size())
+                        careerNews = tr("You beat {}! NEW VENUE: {}", rv.name,
+                                        tr(career::venues()[size_t(career.tiers[careerTier + 1].venue)].name));
+                    else
+                        careerNews = tr("You beat {}! {} rules the world", rv.name, career.band);
+                } else
+                    careerNews = tr("{} wins this one. Throw more attacks!", rv.name);
+            } else if (failed || tier.songs.empty()) {
+                careerNews = tr("The crowd booed the band off. Everyone has to play!");
+            } else {
+                const auto &gig = tier.songs[std::min(careerSong, tier.songs.size() - 1)];
+                career.recordBand(gig, bandStarsNow);
+                const int earned = career.award(gig, careerTier, bandStarsNow);
+                careerCash = earned ? tr("+${} cash", grouped(earned)) : std::string();
+                if (!careerHadNext && career.tierOpen(scores, careerTier + 1))
+                    careerNews = tr("NEW VENUE: {}", tr(career::venues()[size_t(career.tiers[careerTier + 1].venue)].name));
+                else if (!careerHadEncore && career.encoreOpen(scores, careerTier))
+                    careerNews = tr("ENCORE! The crowd wants one more");
+                else
+                    careerNews = tr("Gig done at {}", tr(career::venues()[size_t(tier.venue)].name));
+            }
+            saveCareer();
         };
         auto startMulti = [&]() {
             if (!song)
@@ -2188,6 +2448,15 @@ int main(int argc, char **argv) {
                 multi = std::make_unique<MultiSession>(*song, tracks, settings.hitWindow);
                 lobbySeats = whose;
                 openVideo();
+                // Band rules, attacks and the rival, for the modes that have them.
+                multi->band = multiMode == MultiMode::Band || multiMode == MultiMode::BandDuel;
+                seatFx.fill(duel::Effect{}), seatArmed.fill(0), seatThrown.fill(duel::Attack::None);
+                seatThrownAt.fill(-1e9), seatStruckAt.fill(-1e9), seatLastFrets.fill(0), seatStars.fill(0), seatFrom.fill(-1);
+                lastRivalStrike = -1e9, bandStarsNow = 0, battleWinner = -1, duelOutcome = 0;
+                duelState.reset();
+                if (multiMode == MultiMode::BandDuel)
+                    duelState = std::make_unique<duel::Duel>(*tracks.front(), duelRival, uint32_t(SDL_GetTicks()));
+                stage::reset();
                 for (auto &p : multi->players)
                     p.gamepadMode = settings.gamepad && !settings.wiiGuitar;
                 // The rock meter still moves and still reads red on a player's own
@@ -2475,8 +2744,8 @@ int main(int argc, char **argv) {
                     screen = Screen::Main;
                 }
             } else if (screen == Screen::Main) {
-                // Quickplay, practice, multiplayer, download, options, quit.
-                constexpr int quitRow = 5;
+                // Career, band career, quickplay, practice, multiplayer, battle, download, options, quit.
+                constexpr int quitRow = 8;
                 if (up || down) {
                     mainRow = (mainRow + quitRow + 1 + (down ? 1 : -1)) % (quitRow + 1);
                     audio.playSfx(Sfx::Move);
@@ -2486,14 +2755,47 @@ int main(int argc, char **argv) {
                     mainRow = quitRow;
                     audio.playSfx(Sfx::Move);
                 } else if (accept || (back && mainRow == quitRow)) {
+                    careerRun = false, duelRun = false, battleRun = false, multiMode = MultiMode::Versus;
                     if (mainRow <= 1) {
+                        audio.playSfx(Sfx::Select, .7f);
+                        message.clear();
+                        practiceMode = false, multiplayer = false;
+                        useCareer(mainRow == 1);
+                        if (!career.active) {
+                            careerSetup = 1, careerBand = career::bandName(careerSeed);
+                        } else {
+                            careerSetup = -1;
+                            if (career.stale) {
+                                // Setlists from before they were weighed by their charts: deal them
+                                // again as a ladder, keeping the band, cash, shop and beaten rivals.
+                                auto tiers = buildTiers(career.difficulty);
+                                if (!tiers.empty()) {
+                                    career.tiers = std::move(tiers);
+                                    career.stale = false;
+                                    saveCareer();
+                                    careerNews = career.staleFrom == 2
+                                                     ? tr("New venues and bosses for your difficulty: the road goes on past the stadium")
+                                                     : tr("Setlists rebuilt: easiest charts first, harder every venue");
+                                    career.staleFrom = 0;
+                                    careerCash.clear(), careerNewsAt = now();
+                                }
+                            }
+                            // Open on the furthest venue reached.
+                            careerTier = 0;
+                            for (size_t t = 0; t < career.tiers.size(); ++t)
+                                if (career.tierOpen(scores, t))
+                                    careerTier = t;
+                            careerSong = 0;
+                        }
+                        screen = Screen::Career;
+                    } else if (mainRow <= 3) {
                         // Practice picks a song the same way, then its sections.
-                        practiceMode = mainRow == 1;
+                        practiceMode = mainRow == 3;
                         multiplayer = false;
                         audio.playSfx(Sfx::Select, .7f);
                         message.clear();
                         screen = Screen::Library;
-                    } else if (mainRow == 2) {
+                    } else if (mainRow == 4) {
                         // Multiplayer is docked-only: four boards on the handheld
                         // screen are unreadable, and players two to four have no
                         // way to hold a Joy-Con that is attached to the console.
@@ -2507,12 +2809,233 @@ int main(int argc, char **argv) {
                             multiplayer = true;
                             screen = Screen::Library;
                         }
-                    } else if (mainRow == 3)
+                    } else if (mainRow == 5) {
+                        audio.playSfx(Sfx::Select, .7f);
+                        message.clear();
+                        practiceMode = false, multiplayer = false;
+                        openBattle();
+                    } else if (mainRow == 6)
                         openDownloads();
-                    else if (mainRow == 4)
+                    else if (mainRow == 7)
                         openOptions();
                     else
                         running = false;
+                }
+            } else if (screen == Screen::Career && careerSetup >= 0) {
+                // A new career: name the band, pick the difficulty, build the setlists.
+                if (up || down) {
+                    careerSetup = std::clamp(careerSetup + (down ? 1 : -1), 0, 3);
+                    audio.playSfx(Sfx::Move);
+                }
+                if (secondary) {
+                    careerBand = career::bandName(++careerSeed);
+                    audio.playSfx(Sfx::Toggle);
+                }
+#ifdef __SWITCH__
+                if (press(3)) {
+                    std::string typed = careerBand;
+                    if (askText(tr("Band name"), typed) && !typed.empty())
+                        careerBand = typed.substr(0, 40);
+                }
+#endif
+                if (back) {
+                    audio.playSfx(Sfx::Back);
+                    careerSetup = -1;
+                    screen = Screen::Main;
+                } else if (accept) {
+                    auto tiers = buildTiers(careerSetup);
+                    if (tiers.empty()) {
+                        audio.playSfx(Sfx::Back);
+                        message = tr("Add some songs first: the career builds its setlists from your library");
+                    } else {
+                        const auto keep = career; // a restart keeps cash and the shop
+                        career = career::Career{};
+                        career.active = true, career.band = careerBand, career.difficulty = careerSetup;
+                        career.bandMode = bandCareer;
+                        career.tiers = std::move(tiers);
+                        if (keep.active)
+                            career.cash = keep.cash, career.owned = keep.owned, career.guitar = keep.guitar,
+                            career.jacket = keep.jacket, career.pyro = keep.pyro;
+                        saveCareer();
+                        careerSetup = -1, careerTier = 0, careerSong = 0;
+                        careerNews = tr("{} is born. First stop: {}", career.band,
+                                        tr(career::venues()[size_t(career.tiers[0].venue)].name));
+                        careerCash.clear(), careerNewsAt = now();
+                        audio.playSfx(Sfx::Win, .6f);
+                    }
+                }
+            } else if (screen == Screen::Career) {
+                const size_t tiers = career.tiers.size();
+                careerTier = std::min(careerTier, tiers ? tiers - 1 : 0);
+                const size_t songsHere =
+                    tiers ? career.tiers[careerTier].songs.size() + (career.tiers[careerTier].rival >= 0 ? 1 : 0) : 0;
+                if ((left || right) && tiers) {
+                    const size_t next = left ? (careerTier ? careerTier - 1 : 0) : std::min(tiers - 1, careerTier + 1);
+                    if (next != careerTier) {
+                        careerTier = next, careerSong = 0;
+                        audio.playSfx(Sfx::Move);
+                    }
+                }
+                if ((up || down) && songsHere) {
+                    careerSong = (careerSong + songsHere + (down ? 1 : size_t(-1))) % songsHere;
+                    audio.playSfx(Sfx::Move);
+                }
+                if (secondary) {
+                    audio.playSfx(Sfx::Select, .7f);
+                    shopRow = 0;
+                    screen = Screen::Shop;
+                } else if (press(3) || key(SDL_SCANCODE_R)) {
+                    // A new career: same cash and shop, new band and setlists.
+                    audio.playSfx(Sfx::Select, .7f);
+                    careerSetup = career.difficulty, careerBand = career.band;
+                } else if (back) {
+                    audio.playSfx(Sfx::Back);
+                    screen = Screen::Main;
+                } else if (accept && songsHere) {
+                    const auto &tier = career.tiers[careerTier];
+                    const bool isDuel = tier.rival >= 0 && careerSong == tier.songs.size();
+                    const bool encore = !isDuel && careerSong + 1 == tier.songs.size() && tier.songs.size() > 1;
+                    if (bandCareer && !platform::docked()) {
+                        audio.playSfx(Sfx::Back);
+                        message = tr("Multiplayer needs the console in its dock");
+                    } else if (isDuel && !career.duelOpen(scores, careerTier)) {
+                        audio.playSfx(Sfx::Back);
+                        message = tr("{} is waiting: play the encore first", duel::rivals()[size_t(tier.rival)].name);
+                    } else if (!career.tierOpen(scores, careerTier)) {
+                        audio.playSfx(Sfx::Back);
+                        message = tr("Locked: play the encore of the venue before this one");
+                    } else if (encore && !career.encoreOpen(scores, careerTier)) {
+                        audio.playSfx(Sfx::Back);
+                        message = tr("The crowd wants more first: clear three songs to unlock the encore");
+                    } else {
+                        const auto &gig = isDuel ? tier.duel : tier.songs[careerSong];
+                        try {
+                            auto loaded = std::make_unique<Song>(loadSong(root / gig.folder));
+                            const int d = nearestDifficulty(*loaded, "Guitar", career.difficulty);
+                            const int t = findTrack(*loaded, "Guitar", d);
+                            if (t < 0)
+                                throw std::runtime_error(tr("This song has no guitar part"));
+                            song = std::move(loaded);
+                            trackIndex = size_t(t);
+                            longestSustain = 0;
+                            for (const auto &track : song->tracks)
+                                for (const auto &note : track.notes)
+                                    for (double end : note.end)
+                                        longestSustain = std::max(longestSustain, end - note.time);
+                            careerHadEncore = career.encoreOpen(scores, careerTier);
+                            careerHadNext = career.tierOpen(scores, careerTier + 1);
+                            practiceMode = false, multiplayer = false, careerRun = true;
+                            duelRun = isDuel, duelRival = isDuel ? tier.rival : -1;
+                            message.clear();
+                            audio.playSfx(Sfx::Select);
+                            if (bandCareer) {
+                                // The band picks its parts in the lobby, then plays together.
+                                duelRun = false, multiplayer = true;
+                                multiMode = isDuel ? MultiMode::BandDuel : MultiMode::Band;
+                                openLobby();
+                            } else
+                                start();
+                        } catch (const std::exception &e) {
+                            audio.playSfx(Sfx::Back);
+                            message = e.what();
+                        }
+                    }
+                }
+            } else if (screen == Screen::Battle) {
+                // The rivals a career has reached, alone or as a band, and player against player.
+                const size_t rows = duel::rivals().size() + 1;
+                if (up || down) {
+                    battleRow = (battleRow + rows + (down ? 1 : size_t(-1))) % rows;
+                    audio.playSfx(Sfx::Move);
+                }
+                if ((left || right) && battleRow < duel::rivals().size() && !duel::rivals()[size_t(battleRival(battleRow))].bandOnly) {
+                    battleBand = 1 - battleBand;
+                    audio.playSfx(Sfx::Toggle);
+                }
+                if (back) {
+                    audio.playSfx(Sfx::Back);
+                    message.clear();
+                    screen = Screen::Main;
+                } else if (accept) {
+                    const bool pvp = battleRow == duel::rivals().size();
+                    const int r = pvp ? -1 : battleRival(battleRow);
+                    const bool together = pvp || battleBand == 1 || duel::rivals()[size_t(r)].bandOnly;
+                    careerRun = false, practiceMode = false;
+                    if (together && !platform::docked()) {
+                        audio.playSfx(Sfx::Back);
+                        message = tr("Multiplayer needs the console in its dock");
+                    } else if (pvp) {
+                        audio.playSfx(Sfx::Select, .7f);
+                        message.clear();
+                        multiplayer = true, multiMode = MultiMode::Battle, battleRun = true, duelRun = false;
+                        screen = Screen::Library;
+                    } else if (!battleOpen(r)) {
+                        audio.playSfx(Sfx::Back);
+                        message = tr(duel::rivals()[size_t(r)].bandOnly ? "Reach the Inferno in the band career first"
+                                                                         : "Reach this rival in a career first");
+                    } else {
+                        career::Gig gig = rivalSong(rivalReached(bandSave, r) ? bandSave : soloSave, r);
+                        if (gig.folder.empty())
+                            gig = rivalSong(bandSave, r).folder.empty() ? rivalSong(soloSave, r) : rivalSong(bandSave, r);
+                        try {
+                            auto loaded = std::make_unique<Song>(loadSong(root / gig.folder));
+                            const int t = findTrack(*loaded, "Guitar", nearestDifficulty(*loaded, "Guitar", settings.difficulty));
+                            if (t < 0)
+                                throw std::runtime_error(tr("This song has no guitar part"));
+                            song = std::move(loaded);
+                            trackIndex = size_t(t);
+                            longestSustain = 0;
+                            for (const auto &track : song->tracks)
+                                for (const auto &note : track.notes)
+                                    for (double end : note.end)
+                                        longestSustain = std::max(longestSustain, end - note.time);
+                            duelRival = r, battleRun = true;
+                            message.clear();
+                            audio.playSfx(Sfx::Select);
+                            if (together) {
+                                multiplayer = true, duelRun = false, multiMode = MultiMode::BandDuel;
+                                openLobby();
+                            } else {
+                                multiplayer = false, duelRun = true, multiMode = MultiMode::Versus;
+                                start();
+                            }
+                        } catch (const std::exception &e) {
+                            audio.playSfx(Sfx::Back);
+                            message = e.what();
+                        }
+                    }
+                }
+            } else if (screen == Screen::Shop) {
+                const auto &items = career::shop();
+                if (up || down) {
+                    shopRow = (shopRow + items.size() + (down ? 1 : size_t(-1))) % items.size();
+                    audio.playSfx(Sfx::Move);
+                }
+                if (back) {
+                    audio.playSfx(Sfx::Back);
+                    screen = Screen::Career;
+                } else if (accept) {
+                    const auto &item = items[shopRow];
+                    if (!career.owns(item.id)) {
+                        if (career.cash >= item.price) {
+                            career.cash -= item.price;
+                            career.owned.insert(item.id);
+                            audio.playSfx(Sfx::Win, .5f);
+                        } else {
+                            audio.playSfx(Sfx::Back);
+                            message = tr("Not enough cash yet: play more gigs");
+                        }
+                    }
+                    if (career.owns(item.id)) {
+                        if (item.kind == career::Item::Guitar)
+                            career.guitar = item.id;
+                        else if (item.kind == career::Item::Jacket)
+                            career.jacket = item.id;
+                        else
+                            career.pyro = !career.pyro;
+                        audio.playSfx(Sfx::Toggle);
+                    }
+                    saveCareer();
                 }
             } else if (screen == Screen::Sections) {
                 // Choose where the loop starts, then where it ends.
@@ -2610,7 +3133,7 @@ int main(int argc, char **argv) {
                         if (p == 0) {
                             audio.playSfx(Sfx::Back);
                             multi.reset();
-                            screen = Screen::Library;
+                            screen = careerRun || battleRun ? multiHome() : Screen::Library;
                         } else {
                             seat.joined = false;
                             audio.playSfx(Sfx::Back);
@@ -3095,6 +3618,13 @@ int main(int argc, char **argv) {
                                 audio.playSfx(Sfx::Toggle, .8f);
                         }
                         break;
+                    case Opt::Stage:
+                        if (delta || accept) {
+                            settings.stage = !settings.stage;
+                            if (accept)
+                                audio.playSfx(Sfx::Toggle, .8f);
+                        }
+                        break;
                     case Opt::Lyrics:
                         if (delta || accept) {
                             settings.lyrics = !settings.lyrics;
@@ -3204,6 +3734,23 @@ int main(int argc, char **argv) {
                     audio.playSfx(Sfx::Back);
                     screen = Screen::Paused;
                 } else {
+                    const bool attacking = multiMode == MultiMode::BandDuel || multiMode == MultiMode::Battle;
+                    // The rival plays its own chart and throws at one board at a time.
+                    if (duelState) {
+                        duelState->update(time, 0);
+                        if (duelState->receivedAt > lastRivalStrike) {
+                            lastRivalStrike = duelState->receivedAt;
+                            const size_t n = multi->size();
+                            for (size_t k = 1; k <= n; ++k) {
+                                const size_t c = (rivalTarget + k) % n;
+                                if (!multi->isOut(c)) {
+                                    rivalTarget = c;
+                                    seatFx[c] = duelState->onPlayer, seatStruckAt[c] = time, seatFrom[c] = -1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     for (size_t i = 0; i < multi->size(); ++i) {
                         const size_t seat = i < lobbySeats.size() ? lobbySeats[i] : i;
                         double seatStamp = -1;
@@ -3217,11 +3764,22 @@ int main(int argc, char **argv) {
                         const uint64_t hit = held & ~previousSeatButtons[seat];
                         previousSeatButtons[seat] = held;
                         // Any seat may hold a guitar, so guitar mode gives every
-                        // seat the fixed guitar frets and the strum bar.
-                        const uint8_t playerFrets =
+                        // seat the guitar fret layout and the strum bar.
+                        uint8_t playerFrets =
                             seatFrets(settings.wiiGuitar, held, settings.pad.frets, settings.guitar.frets);
-                        if (hit & bit(ctl.star))
+                        if ((hit & bit(ctl.star)) && !attacking)
                             (*multi)[i].activate();
+                        else if ((hit & bit(ctl.star)) && seatArmed[i] > 0 && !multi->isOut(i))
+                            throwAttack(i, time);
+                        // A broken string kills a fret until it is mashed back on.
+                        if (auto &fx = seatFx[i]; fx.kind == duel::Attack::String && time < fx.until) {
+                            if ((playerFrets & ~seatLastFrets[i]) & (1 << fx.lane))
+                                if (--fx.presses <= 0)
+                                    fx.until = time;
+                            seatLastFrets[i] = playerFrets;
+                            playerFrets = uint8_t(playerFrets & ~(1 << fx.lane));
+                        } else
+                            seatLastFrets[i] = playerFrets;
                         // Kept for the render: the highway lights the fret a
                         // player is holding from this, so without it their
                         // buttons only lit when a note was actually judged.
@@ -3230,6 +3788,11 @@ int main(int argc, char **argv) {
                         p.whammy(seatWhammy, time);
                         p.update(time, playerFrets, strummed(hit, ctl.open), bool(hit & bit(ctl.open)),
                                  seatPressTime(time, seatStamp));
+                        if (attacking)
+                            while (p.power >= .25) { // each star phrase arms an attack instead
+                                p.power -= .25;
+                                seatArmed[i] = std::min(2, seatArmed[i] + 1);
+                            }
                         // One screech per fumble, and the rate limit is shared:
                         // four players dropping notes at once would otherwise
                         // machine-gun the sound.
@@ -3264,15 +3827,28 @@ int main(int argc, char **argv) {
                             audio.playSfx(Sfx::Count, .8f);
                         }
                     }
+                    if (multiMode != MultiMode::Versus)
+                        multi->outRules(time, multiMode == MultiMode::Band);
+                    const bool failedBand = multi->band && multi->bandFailed;
+                    const bool decided = (duelState && duelState->rivalOut()) ||
+                                         (multiMode == MultiMode::Battle && multi->standing() <= 1);
                     if (auto e = audio.error(); !e.empty()) {
                         audio.pause(true);
                         screen = Screen::Paused;
                         message = e;
-                    } else if (audio.position() > audio.duration() + 0.3) {
+                    } else if (failedBand) {
+                        audio.pause(true);
+                        audio.playSfx(Sfx::Fail);
+                        frozen = time;
+                        screen = Screen::Results;
+                        finishMulti(true);
+                    } else if (audio.position() > audio.duration() + 0.3 || decided) {
                         audio.pause(true);
                         audio.playSfx(Sfx::Win);
                         frozen = time;
                         screen = Screen::Results;
+                        if (multiMode != MultiMode::Versus)
+                            finishMulti(false);
                         // Multiplayer never writes a high score: scores.cfg is
                         // keyed by song, part and difficulty with no room for a
                         // player, and four runs would fight over one record.
@@ -3290,8 +3866,8 @@ int main(int argc, char **argv) {
                     } else if (back) {
                         audio.stop();
                         audio.playSfx(Sfx::Back);
-                        multi.reset();
-                        screen = Screen::Library;
+                        multi.reset(), duelState.reset();
+                        screen = multiHome();
                     }
                 } else if (screen == Screen::Paused) {
                     // The same menu single player has, less the difficulty row:
@@ -3314,9 +3890,9 @@ int main(int argc, char **argv) {
                     } else if (accept && pauseRow == 2) {
                         audio.stop();
                         audio.playSfx(Sfx::Back);
-                        multi.reset();
+                        multi.reset(), duelState.reset();
                         message.clear();
-                        screen = Screen::Library;
+                        screen = multiHome();
                     }
                 }
             } else if (screen == Screen::Playing) {
@@ -3328,14 +3904,29 @@ int main(int argc, char **argv) {
                     audio.playSfx(Sfx::Back);
                     screen = Screen::Paused;
                 } else {
-                    if (press(ctl.star) || key(SDL_SCANCODE_LSHIFT))
+                    const bool throwing = press(ctl.star) || key(SDL_SCANCODE_LSHIFT);
+                    if (duelState) {
+                        if (throwing && duelState->fire(time) != duel::Attack::None)
+                            audio.playSfx(Sfx::StarPower);
+                    } else if (throwing)
                         session->activate();
+                    uint8_t playFrets = frets;
+                    if (duelState) {
+                        duelState->update(time, uint8_t(frets & ~duelLastFrets));
+                        duelLastFrets = frets;
+                        playFrets = duelState->mask(frets, time);
+                    }
                     // On a keyboard, holding W wobbles a virtual bar.
                     if (keys[SDL_SCANCODE_W])
                         whammyInput = float(.5 + .5 * std::sin(now() * 25));
                     session->whammy(whammyInput, time);
-                    session->update(time, frets, up || down || press(ctl.open) || key(SDL_SCANCODE_SPACE),
+                    session->update(time, playFrets, up || down || press(ctl.open) || key(SDL_SCANCODE_SPACE),
                                     press(ctl.open) || key(SDL_SCANCODE_SPACE), pressTime(time));
+                    if (duelState)
+                        while (session->power >= .25) { // each star phrase arms an attack instead
+                            session->power -= .25;
+                            duelState->armed = std::min(2, duelState->armed + 1);
+                        }
                     if (time < runStart) {
                         // Count the song (or the practice loop) in with drumstick clicks.
                         const int count = int(std::ceil(runStart - time));
@@ -3394,6 +3985,11 @@ int main(int argc, char **argv) {
                         audio.playSfx(Sfx::Fail);
                         frozen = time;
                         screen = Screen::Results;
+                        if (duelState) {
+                            duelOutcome = -1;
+                            careerNews = tr("{} wins this one. Throw more attacks!", duel::rivals()[size_t(duelRival)].name);
+                            careerCash.clear(), careerNewsAt = now();
+                        }
                     } else if (auto e = audio.error(); !e.empty()) {
                         audio.pause(true);
                         screen = Screen::Paused;
@@ -3404,7 +4000,8 @@ int main(int argc, char **argv) {
                         lastLoopPct = judged ? session->hits * 100 / judged : 100;
                         ++practiceLoops;
                         restartLoop();
-                    } else if (!practiceMode && audio.position() > audio.duration() + 0.3) {
+                    } else if (!practiceMode && (audio.position() > audio.duration() + 0.3 ||
+                                                 (duelState && duelState->rivalOut()))) {
                         audio.pause(true);
                         audio.playSfx(Sfx::Win);
                         frozen = time;
@@ -3418,6 +4015,62 @@ int main(int argc, char **argv) {
                         newBest = scores.submit(folder, session->track->instrument, session->track->difficulty,
                                                 {int(session->score), starsFor(accuracy, false), int(accuracy * 100),
                                                  session->misses == 0});
+                        if (careerRun && careerTier < career.tiers.size()) {
+                            // A chart without the career's difficulty was played at the nearest
+                            // one; it still counts for the career.
+                            if (session->track->difficulty != career.difficulty)
+                                scores.submit(folder, "Guitar", career.difficulty,
+                                              {int(session->score), starsFor(accuracy, false), int(accuracy * 100),
+                                               session->misses == 0});
+                            const auto &tier = career.tiers[careerTier];
+                            // The Inferno has no setlist to pay for: only its duel.
+                            const int earned = tier.songs.empty() ? 0
+                                             : career.award(tier.songs[std::min(careerSong, tier.songs.size() - 1)],
+                                                            careerTier, starsFor(accuracy, false));
+                            careerCash = earned ? tr("+${} cash", grouped(earned)) : std::string();
+                            if (tier.songs.empty()) {
+                                careerNews.clear();
+                            } else if (!careerHadNext && career.tierOpen(scores, careerTier + 1)) {
+                                const auto &v = career::venues()[size_t(career.tiers[careerTier + 1].venue)];
+                                careerNews = tr("NEW VENUE: {}", tr(v.name));
+                            } else if (!careerHadEncore && career.encoreOpen(scores, careerTier))
+                                careerNews = tr("ENCORE! The crowd wants one more");
+                            else if (careerTier + 1 == career.tiers.size() &&
+                                     career.cleared(scores, tier.songs.back()))
+                                careerNews = tr("{} conquered the world", career.band);
+                            else
+                                careerNews = tr("Gig done at {}", tr(career::venues()[size_t(tier.venue)].name));
+                            careerNewsAt = now();
+                            if (duelState) {
+                                const auto &rv = duel::rivals()[size_t(duelRival)];
+                                const bool won = duelState->rivalOut() || session->meter >= duelState->rivalMeter;
+                                duelOutcome = won ? 1 : -1;
+                                if (won && !career.beaten.count(duelRival)) {
+                                    career.beaten.insert(duelRival);
+                                    const int prize = career::Career::duelPrize(duelRival);
+                                    career.cash += prize;
+                                    careerCash = tr("+${} prize", grouped(prize));
+                                }
+                                if (won && duelRival == duel::finalBoss)
+                                    careerNews = tr("{} sent {} back downstairs. Legends forever!", career.band, rv.name);
+                                else if (won && careerTier + 1 < career.tiers.size())
+                                    careerNews = tr("You beat {}! NEW VENUE: {}", rv.name,
+                                                    tr(career::venues()[size_t(career.tiers[careerTier + 1].venue)].name));
+                                else if (won)
+                                    careerNews = tr("You beat {}! {} rules the world", rv.name, career.band);
+                                else
+                                    careerNews = tr("{} wins this one. Throw more attacks!", rv.name),
+                                    careerCash.clear();
+                            }
+                            saveCareer();
+                        } else if (duelState) {
+                            // A Battle menu rematch: the same rules, nothing to pay out.
+                            const auto &rv = duel::rivals()[size_t(duelRival)];
+                            const bool won = duelState->rivalOut() || session->meter >= duelState->rivalMeter;
+                            duelOutcome = won ? 1 : -1;
+                            careerNews = won ? tr("You beat {}!", rv.name) : tr("{} wins this one. Throw more attacks!", rv.name);
+                            careerCash.clear(), careerNewsAt = now();
+                        }
                         try {
                             scores.save(scoresPath);
                         } catch (const std::exception &e) {
@@ -3460,7 +4113,7 @@ int main(int argc, char **argv) {
                 } else if (accept && pauseRow == 3) {
                     audio.stop();
                     audio.playSfx(Sfx::Back);
-                    screen = Screen::Library;
+                    screen = careerRun ? Screen::Career : battleRun ? Screen::Battle : Screen::Library;
                     message.clear();
                 }
             } else if (screen == Screen::Countdown) {
@@ -3522,10 +4175,14 @@ int main(int argc, char **argv) {
                 if (back || (accept && resultRow == 0)) {
                     audio.stop();
                     audio.playSfx(Sfx::Back);
-                    screen = Screen::Library;
+                    screen = careerRun ? Screen::Career : battleRun ? Screen::Battle : Screen::Library;
                 } else if (accept && resultRow == 1) {
                     audio.playSfx(Sfx::Select);
                     start();
+                } else if (accept && resultRow == 2 && (careerRun || battleRun)) {
+                    audio.stop();
+                    audio.playSfx(Sfx::Back);
+                    screen = careerRun ? Screen::Career : Screen::Battle;
                 } else if (accept && resultRow == 2) {
                     audio.stop();
                     audio.playSfx(Sfx::Select, .7f);
@@ -3804,21 +4461,31 @@ int main(int argc, char **argv) {
                     s.align = Align::Center;
                     text(930, 592, tr(entries.size() == 1 ? "{} SONG" : "{} SONGS", entries.size()), s);
                 }
-                menu(330, 316, 52,
-                     {tr("QUICKPLAY"), tr("PRACTICE"), tr("MULTIPLAYER"), tr("DOWNLOAD SONGS"), tr("OPTIONS"), tr("QUIT")},
-                     mainRow, ui, 400, 28);
-                static const char *const blurbs[] = {"pick a song from your library", "loop a section until you nail it",
-                                                     "two to four players, split screen", "grab charts from chorus encore",
+                menu(330, 300, 37,
+                     {tr("CAREER"), tr("BAND CAREER"), tr("QUICKPLAY"), tr("PRACTICE"), tr("MULTIPLAYER"), tr("BATTLE"),
+                      tr("DOWNLOAD SONGS"), tr("OPTIONS"), tr("QUIT")},
+                     mainRow, ui, 400, 25);
+                static const char *const blurbs[] = {"from the garage to the stadium",
+                                                     "two to four players, one band, all the way to the Inferno",
+                                                     "pick a song from your library", "loop a section until you nail it",
+                                                     "two to four players, split screen",
+                                                     "rematch the rivals, or battle each other",
+                                                     "grab charts from chorus encore",
                                                      "controls, calibration and gameplay", "back to the homebrew menu"};
                 auto blurb = body(18, ink::dim);
                 blurb.align = Align::Center;
                 // Say why the multiplayer entry will refuse before it is picked, not after.
-                text(330, 620, tr(mainRow == 2 && !platform::docked() ? "dock the console to play multiplayer" : blurbs[mainRow]),
+                text(330, 640, tr((mainRow == 1 || mainRow == 4) && !platform::docked() ? "dock the console to play multiplayer"
+                                                                                       : blurbs[mainRow]),
                      blurb);
                 if (!message.empty())
-                    text(60, 644, message, marker(22, messageInk(), -1));
+                    text(60, 664, message, marker(22, messageInk(), -1));
                 hints({{glyphAccept, tr("SELECT")}, {glyphBack, tr("QUIT")}});
                 {
+                    // The author's signature, scrawled in the corner of the mixtape.
+                    auto sign = marker(34, {246, 240, 222, 255}, -4);
+                    sign.align = Align::Right, sign.glow = alpha(ink::blood, .7f), sign.glowSpread = 1.2f;
+                    text(1236, 624, "Rafael Bonaldi", sign);
                     auto version = body(15, ink::faint);
                     version.align = Align::Right;
                     text(1236, 684, "v" SWITCH_HERO_VERSION, version);
@@ -3967,9 +4634,323 @@ int main(int argc, char **argv) {
                 mode.align = Align::Right;
                 text(1222, 680, tr(settings.wiiGuitar ? "wii guitar mode" : settings.gamepad ? "press-to-hit mode" : "strum mode"),
                      mode);
+            } else if (screen == Screen::Career || screen == Screen::Shop) {
+                // The venue itself plays behind the menus.
+                const size_t tiers = career.tiers.size();
+                const size_t tierAt = tiers ? std::min(careerTier, tiers - 1) : 0;
+                const auto &venueList = career::venues();
+                stage::Cues cues;
+                cues.time = ui, cues.beat = ui * 2.1, cues.multiplier = 3, cues.meter = .72;
+                cues.venue = careerSetup >= 0 || !tiers ? 3 : career.tiers[tierAt].venue;
+                if (careerSetup < 0 && tiers && screen == Screen::Career && career.tiers[tierAt].rival == duel::finalBoss)
+                    cues.rival = duel::finalBoss, cues.rivalColor = duel::rivals()[size_t(duel::finalBoss)].color,
+                    cues.bandDuel = true; // the boss waits on his stage with the band across from him
+                const auto &items = career::shop();
+                dress(cues, screen == Screen::Shop ? &items[std::min(shopRow, items.size() - 1)] : nullptr);
+                stage::draw(cues);
+                rect(0, 0, W, H, {0, 0, 0, 110});
+                auto gold = SDL_Color{255, 196, 40, 255}, lockInk = SDL_Color{110, 110, 120, 255};
+                auto wrap = [&](float x, float y, float width, const std::string &textIn, float size, SDL_Color ink) {
+                    std::istringstream words(textIn);
+                    std::string line, w;
+                    float yy = y;
+                    while (words >> w) {
+                        const std::string tryLine = line.empty() ? w : line + " " + w;
+                        if (!line.empty() && measure(tryLine, Face::Body, size) > width) {
+                            text(x, yy, line, body(size, ink));
+                            yy += size * 1.3f, line = w;
+                        } else
+                            line = tryLine;
+                    }
+                    if (!line.empty())
+                        text(x, yy, line, body(size, ink));
+                };
+                auto cashLine = [&]() {
+                    auto c = stencil(40, {200, 255, 120, 255}, {60, 160, 40, 255});
+                    c.align = Align::Right, c.glow = alpha(ink::acid, .35f);
+                    text(1220, 26, "$ " + grouped(career.cash), c);
+                };
+                static const char *const diffNames[4] = {"EASY", "MEDIUM", "HARD", "EXPERT"};
+                if (careerSetup >= 0) {
+                    auto head = stencil(64, ink::chrome, {116, 122, 138, 255});
+                    head.glow = alpha(ink::crt, .5f);
+                    text(60, 28, tr(bandCareer ? "NEW BAND CAREER" : "NEW CAREER"), head);
+                    text(64, 118, tr("your band"), marker(26, {198, 200, 212, 255}, -2));
+                    auto name = stencil(52, {255, 196, 60, 255}, {206, 26, 20, 255});
+                    name.glow = alpha(ink::blood, .8f), name.maxWidth = 1100;
+                    text(64, 150, careerBand, name);
+                    menu(330, 330, 66, {tr("EASY"), tr("MEDIUM"), tr("HARD"), tr("EXPERT")}, careerSetup, ui, 420, 32);
+                    static const char *const why[4] = {"a gentle start, forgiving crowds", "a real warm-up",
+                                                       "the real deal", "every note, no mercy"};
+                    auto b = body(18, ink::dim);
+                    b.align = Align::Center;
+                    text(330, 600, tr(why[careerSetup]), b);
+                    // What each step of difficulty adds past the stadium.
+                    static const char *const road[4] = {"8 venues and 3 rivals",
+                                                        "+ the Harbour Barge and its boss, Capitã Maré",
+                                                        "+ the Glacier Festival and its boss, Grizzlo",
+                                                        "+ the Orbital Arena, Zorg Nebula, and Lived in the Inferno"};
+                    auto rd = body(17, careerSetup ? SDL_Color{255, 196, 40, 255} : ink::dim);
+                    rd.align = Align::Center, rd.maxWidth = 600;
+                    text(330, 626, tr(road[careerSetup]), rd);
+                    plate(700, 300, 520, 250);
+                    text(730, 322, tr("HOW IT WORKS"), stencil(28));
+                    wrap(730, 368, 460,
+                         bandCareer ? tr("Two to four players, each on their own part. The band shares one meter and "
+                                         "earns the average of everyone's stars, so nobody gets carried. After the "
+                                         "stadium, the Inferno: Lived, the final boss.")
+                                    : tr("From a garage to a stadium, and one more venue with its own boss for each step of "
+                                         "difficulty. Clear three songs to unlock the encore, play the encore to unlock the "
+                                         "next venue. On Expert, Lived waits in the Inferno."),
+                         18, ink::white);
+                    if (career.active)
+                        text(730, 500, tr("Starting over keeps your cash and the shop"), body(16, ink::acid));
+                    std::vector<std::pair<std::string, std::string>> h = {{glyphAccept, tr("START")},
+                                                                          {glyphAlt, tr("ANOTHER NAME")}};
+#ifdef __SWITCH__
+                    h.push_back({"X", tr("TYPE A NAME")});
+#endif
+                    h.push_back({glyphBack, tr("BACK")});
+                    hints(h);
+                } else if (screen == Screen::Career) {
+                    auto bandStyle = stencil(46, {255, 196, 60, 255}, {206, 26, 20, 255});
+                    bandStyle.glow = alpha(ink::blood, .8f), bandStyle.maxWidth = 760;
+                    text(56, 24, career.band, bandStyle);
+                    text(60, 86, std::string(tr(bandCareer ? "BAND CAREER" : "CAREER")) + "  /  " + tr(diffNames[career.difficulty]),
+                         marker(24, {198, 200, 212, 255}, -1));
+                    cashLine();
+                    {
+                        int maxStars = 0;
+                        for (const auto &t : career.tiers)
+                            maxStars += 5 * int(t.songs.size());
+                        auto st = body(22, ink::white);
+                        st.align = Align::Right;
+                        const std::string line = tr("{} / {} stars", career.totalStars(scores), maxStars);
+                        star(1220 - measure(line, Face::Body, 22) - 18, 98, 11, 0, gold, {18, 18, 22, 255});
+                        text(1220, 84, line, st);
+                    }
+                    if (tiers) {
+                        const auto &tier = career.tiers[tierAt];
+                        const auto &venue = venueList[size_t(tier.venue)];
+                        const bool open = career.tierOpen(scores, tierAt);
+                        // Venue card.
+                        plate(50, 136, 500, 312);
+                        text(76, 156, tr("VENUE {} OF {}", tierAt + 1, tiers), marker(22, ink::marker, -1));
+                        auto vn = stencil(38, open ? ink::chrome : lockInk, open ? SDL_Color{116, 122, 138, 255} : lockInk);
+                        vn.maxWidth = 450;
+                        text(76, 190, tr(venue.name), vn);
+                        wrap(78, 246, 440, tr(venue.blurb), 18, open ? ink::white : lockInk);
+                        text(78, 352, tr("capacity {}", grouped(venue.capacity)), body(18, ink::dim));
+                        star(86, 404, 10, 0, gold, {18, 18, 22, 255});
+                        text(104, 392, tr("{} / {} stars here", career.tierStars(scores, tierAt), 5 * int(tier.songs.size())),
+                             body(20, ink::white));
+                        if (!open)
+                            sticker(440, 300, 54, -12, ink::blood, tr("LOCKED"));
+                        // One pip per venue.
+                        for (size_t t = 0; t < tiers; ++t) {
+                            const float x = 80 + float(t) * (440.f / std::max<size_t>(1, tiers - 1 ? tiers - 1 : 1));
+                            const bool tOpen = career.tierOpen(scores, t);
+                            const auto &tt = career.tiers[t];
+                            const bool done = tOpen && (tt.songs.empty() ? career.beaten.count(tt.rival) > 0
+                                                                         : career.cleared(scores, tt.songs.back()));
+                            const SDL_Color fill = done ? gold : tOpen ? ink::acid : SDL_Color{50, 50, 58, 255};
+                            if (t == tierAt)
+                                glow(x, 490, 70, 70, alpha(fill, .5f));
+                            disc(x, 490, t == tierAt ? 15 : 11, t == tierAt ? 15 : 11, fill, mix(fill, {0, 0, 0, 255}, .4f), 24);
+                            if (t + 1 < tiers)
+                                thickLine(x + 16, 490, x + 440.f / std::max<size_t>(1, tiers - 1) - 16, 490, 3,
+                                          career.tierOpen(scores, t + 1) ? ink::acid : SDL_Color{50, 50, 58, 255});
+                        }
+                        auto pipHint = body(16, ink::dim);
+                        pipHint.align = Align::Center;
+                        text(300, 516, tr("left / right to change venue"), pipHint);
+                        // Setlist.
+                        plate(590, 136, 640, 82.f + 74 * float(tier.songs.size() + (tier.rival >= 0 ? 1 : 0)));
+                        text(616, 154, tr("SETLIST"), marker(24, ink::marker, -1));
+                        const bool encoreOpen = career.encoreOpen(scores, tierAt);
+                        for (size_t i = 0; i < tier.songs.size(); ++i) {
+                            const auto &g = tier.songs[i];
+                            const float y = 196 + 74 * float(i);
+                            const bool encore = i + 1 == tier.songs.size() && tier.songs.size() > 1;
+                            const bool playable = open && (!encore || encoreOpen);
+                            if (i == careerSong) {
+                                glow(910, y + 30, 700, 110, alpha(ink::acid, .16f));
+                                rect(604, y, 612, 64, {255, 255, 255, 24});
+                                rect(604, y, 5, 64, ink::acid);
+                            }
+                            auto nm = body(25, playable ? ink::white : lockInk);
+                            nm.maxWidth = encore ? 330 : 420;
+                            text(624, y + 4, g.name, nm);
+                            auto ar = body(17, playable ? ink::dim : SDL_Color{80, 80, 90, 255});
+                            ar.maxWidth = 420;
+                            text(624, y + 36, g.artist, ar);
+                            if (encore)
+                                sticker(960, y + 32, 30, -8, encoreOpen ? SDL_Color{226, 32, 44, 255} : lockInk, tr("ENCORE"));
+                            const int st = career.stars(scores, g);
+                            for (int k = 0; k < 5; ++k)
+                                star(1062 + k * 32, y + 32, 12, 0, k < st ? gold : SDL_Color{55, 55, 64, 255}, {18, 18, 22, 255});
+                            if (encore && !encoreOpen && open) {
+                                auto why = body(14, lockInk);
+                                why.align = Align::Right;
+                                text(1210, y + 50, tr("clear 3 songs"), why);
+                            }
+                        }
+                    }
+                    if (tiers && career.tiers[tierAt].rival >= 0) {
+                        const auto &tier = career.tiers[tierAt];
+                        const auto &rv = duel::rivals()[size_t(tier.rival)];
+                        const SDL_Color rc = {Uint8(rv.color >> 16), Uint8(rv.color >> 8), Uint8(rv.color), 255};
+                        const float y = 196 + 74 * float(tier.songs.size());
+                        const bool open = career.duelOpen(scores, tierAt), beaten = career.beaten.count(tier.rival) > 0;
+                        if (careerSong == tier.songs.size()) {
+                            glow(910, y + 30, 700, 110, alpha(rc, .2f));
+                            rect(604, y, 612, 64, {255, 255, 255, 24});
+                            rect(604, y, 5, 64, rc);
+                        }
+                        sticker(650, y + 32, 30, -8, open ? rc : lockInk, tr(rv.bandOnly ? "BOSS" : "DUEL"));
+                        auto nm = stencil(28, open ? ink::chrome : lockInk, open ? rc : lockInk);
+                        nm.maxWidth = 380;
+                        text(716, y + 2, rv.name, nm);
+                        auto ti = body(16, open ? ink::dim : SDL_Color{80, 80, 90, 255});
+                        ti.maxWidth = 360;
+                        text(718, y + 38, tr(rv.title), ti);
+                        auto st = body(18, beaten ? ink::acid : open ? gold : lockInk);
+                        st.align = Align::Right;
+                        text(1210, y + 20, beaten ? tr("BEATEN") : open ? tr("+${} prize", grouped(career::Career::duelPrize(tier.rival)))
+                                                                    : tier.songs.empty() ? tr("beat MK-77 first")
+                                                                                         : tr("after the encore"),
+                             st);
+                    }
+                    hints({{glyphAccept, tr("PLAY")}, {glyphAlt, tr("SHOP")}, {"X", tr("NEW CAREER")}, {glyphBack, tr("BACK")}});
+                } else {
+                    auto head = stencil(64, ink::chrome, {116, 122, 138, 255});
+                    head.glow = alpha(ink::crt, .5f);
+                    text(60, 28, tr("SHOP"), head);
+                    text(64, 104, tr("looks for the stage"), marker(24, {198, 200, 212, 255}, -2));
+                    cashLine();
+                    plate(50, 150, 600, 40.f + 40 * float(items.size()));
+                    static const char *const kinds[3] = {"guitar", "jacket", "stage"};
+                    for (size_t i = 0; i < items.size(); ++i) {
+                        const auto &it = items[i];
+                        const float y = 168 + 40 * float(i);
+                        if (i == shopRow) {
+                            rect(64, y - 2, 572, 38, {255, 255, 255, 26});
+                            rect(64, y - 2, 5, 38, ink::acid);
+                        }
+                        if (it.kind != career::Item::Stage) {
+                            const SDL_Color sw = {Uint8(it.color >> 16), Uint8(it.color >> 8), Uint8(it.color), 255};
+                            disc(92, y + 17, 11, 11, sw, mix(sw, {0, 0, 0, 255}, .4f), 16);
+                        } else
+                            glow(92, y + 17, 34, 34, {255, 150, 40, 220});
+                        text(116, y + 2, tr(it.name), body(22, ink::white));
+                        text(330, y + 6, tr(kinds[it.kind]), body(16, ink::dim));
+                        const bool owned = career.owns(it.id);
+                        const bool equipped = (it.kind == career::Item::Guitar && career.guitar == it.id) ||
+                                              (it.kind == career::Item::Jacket && career.jacket == it.id) ||
+                                              (it.kind == career::Item::Stage && owned && career.pyro);
+                        auto pr = body(20, equipped ? ink::acid : owned ? ink::white : career.cash >= it.price ? gold : lockInk);
+                        pr.align = Align::Right;
+                        text(620, y + 4, equipped ? tr("EQUIPPED") : owned ? tr("OWNED") : "$ " + grouped(it.price), pr);
+                    }
+                    const auto &sel = items[std::min(shopRow, items.size() - 1)];
+                    auto pv = marker(26, {198, 200, 212, 255}, -3);
+                    pv.align = Align::Center;
+                    text(940, 600, tr(sel.kind == career::Item::Stage ? "preview: fire columns in star power"
+                                                                      : "preview on stage"),
+                         pv);
+                    const bool owned = career.owns(sel.id);
+                    hints({{glyphAccept, tr(owned ? (sel.kind == career::Item::Stage ? "SWITCH ON / OFF" : "EQUIP") : "BUY")},
+                           {glyphBack, tr("BACK")}});
+                }
+                if (ui - careerNewsAt < 6 && !careerNews.empty()) {
+                    const float in = std::min(1.0f, float(ui - careerNewsAt) * 4);
+                    tape(640, 640, 820 * in, 64, -1.5f);
+                    auto n = marker(30, ink::marker, -1.5f);
+                    n.align = Align::Center, n.maxWidth = 760;
+                    text(640, 616, careerNews + (careerCash.empty() ? "" : "   " + careerCash), n);
+                }
+                if (!message.empty())
+                    text(60, 590, message, marker(22, messageInk(), -1));
+            } else if (screen == Screen::Battle) {
+                const auto &rv = duel::rivals();
+                const bool pvp = battleRow >= rv.size();
+                stage::Cues cues;
+                cues.time = ui, cues.beat = ui * 2.1, cues.multiplier = 3, cues.meter = .72;
+                cues.venue = pvp ? 6 : career::hostVenue(battleRival(battleRow));
+                if (!pvp) {
+                    const int br = battleRival(battleRow);
+                    cues.rival = br, cues.rivalColor = rv[size_t(br)].color;
+                    cues.bandDuel = rv[size_t(br)].bandOnly || battleBand == 1;
+                }
+                dress(cues, nullptr);
+                stage::draw(cues);
+                rect(0, 0, W, H, {0, 0, 0, 120});
+                auto head = stencil(64, ink::chrome, {116, 122, 138, 255});
+                head.glow = alpha(ink::crt, .5f);
+                text(60, 28, tr("BATTLE"), head);
+                text(64, 104, tr("rematch the rivals, or battle each other"), marker(24, {198, 200, 212, 255}, -2));
+                const SDL_Color lockInk{110, 110, 120, 255};
+                plate(50, 140, 560, 24.f + 58 * float(rv.size() + 1));
+                for (size_t i = 0; i <= rv.size(); ++i) {
+                    const float y = 156 + 58 * float(i);
+                    const bool isPvp = i == rv.size();
+                    const int ri = isPvp ? 0 : battleRival(i);
+                    const auto &who = rv[size_t(ri)];
+                    const bool open = isPvp || battleOpen(ri);
+                    const SDL_Color rc = isPvp ? ink::acid : SDL_Color{Uint8(who.color >> 16), Uint8(who.color >> 8), Uint8(who.color), 255};
+                    if (i == battleRow) {
+                        glow(330, y + 24, 600, 90, alpha(rc, .2f));
+                        rect(64, y - 4, 532, 54, {255, 255, 255, 24});
+                        rect(64, y - 4, 5, 54, rc);
+                    }
+                    auto nm = stencil(26, open ? ink::chrome : lockInk, open ? rc : lockInk);
+                    nm.maxWidth = 330;
+                    text(86, y, isPvp ? std::string(tr("PLAYER VS PLAYER")) : std::string(who.name), nm);
+                    auto ti = body(15, open ? ink::dim : SDL_Color{80, 80, 90, 255});
+                    ti.maxWidth = 360;
+                    text(88, y + 30, isPvp ? tr("two to four players attack each other") : tr(who.title), ti);
+                    auto st = body(17, open ? ink::acid : lockInk);
+                    st.align = Align::Right;
+                    const bool beaten = !isPvp && (bandSave.beaten.count(ri) || soloSave.beaten.count(ri));
+                    text(586, y + 6, isPvp ? tr("2-4 PLAYERS") : beaten ? tr("BEATEN") : open ? tr("UNLOCKED") : tr("LOCKED"), st);
+                    if (!isPvp && ri == duel::finalBoss)
+                        sticker(86 + measure(who.name, Face::Stencil, 26) + 50, y + 14, 22, -6, open ? rc : lockInk, tr("BOSS"));
+                }
+                plate(660, 150, 570, 330);
+                if (pvp) {
+                    text(690, 172, tr("PLAYER VS PLAYER"), stencil(34, ink::chrome, ink::acid));
+                    auto b = body(19, ink::white);
+                    b.maxWidth = 510;
+                    text(692, 230, tr("Pick any song. Star phrases arm attacks;"), b);
+                    text(692, 258, tr("press star power to throw one at the leader."), b);
+                    text(692, 300, tr("An empty meter knocks you out."), b);
+                    text(692, 328, tr("Last one standing wins."), b);
+                } else {
+                    const int br = battleRival(battleRow);
+                    const auto &r = rv[size_t(br)];
+                    const SDL_Color rc{Uint8(r.color >> 16), Uint8(r.color >> 8), Uint8(r.color), 255};
+                    auto big = stencil(48, {255, 255, 255, 255}, rc);
+                    big.glow = alpha(rc, .7f), big.maxWidth = 520;
+                    text(690, 168, r.name, big);
+                    auto q = body(18, ink::white);
+                    q.maxWidth = 520;
+                    text(692, 236, std::string("\"") + tr(r.taunt) + "\"", q);
+                    const career::Gig gig = rivalSong(rivalReached(bandSave, br) ? bandSave : soloSave, br);
+                    text(692, 290, tr("song"), body(16, ink::dim));
+                    auto sn = body(22, battleOpen(br) ? ink::white : lockInk);
+                    sn.maxWidth = 520;
+                    text(692, 312, battleOpen(br) && !gig.folder.empty() ? gig.name + "  /  " + gig.artist : "???", sn);
+                    text(692, 370, tr("mode"), body(16, ink::dim));
+                    const bool band = r.bandOnly || battleBand == 1;
+                    auto md = marker(30, ink::acid, -1);
+                    text(692, 392, (r.bandOnly ? std::string() : "<  ") + tr(band ? "BAND (2-4 PLAYERS)" : "SOLO") + (r.bandOnly ? "" : "  >"), md);
+                }
+                if (!message.empty())
+                    text(60, 640, message, marker(22, messageInk(), -1));
+                hints({{glyphAccept, tr("FIGHT")}, {"^v", tr("CHOOSE")}, {"<>", tr("SOLO / BAND")}, {glyphBack, tr("BACK")}});
             } else if (screen == Screen::Library) {
                 wall(ui, ink::crt);
-                text(58, 24, tr(practiceMode ? "PRACTICE" : "QUICKPLAY"), stencil(74, ink::chrome, {116, 122, 138, 255}));
+                text(58, 24, tr(practiceMode ? "PRACTICE" : battleRun && multiplayer ? "BATTLE" : "QUICKPLAY"), stencil(74, ink::chrome, {116, 122, 138, 255}));
                 text(72, 110, tr("pick a track off the mixtape"), marker(26, {198, 200, 212, 255}, -3));
                 text(470, 118, "\\m/", marker(34, {150, 152, 166, 255}, -14));
                 if (!entries.empty()) {
@@ -4629,7 +5610,27 @@ int main(int argc, char **argv) {
                 }
             } else if (screen == Screen::Lobby && song) {
                 wall(ui, ink::crt);
-                text(58, 24, tr("MULTIPLAYER"), stencil(68, ink::chrome, {116, 122, 138, 255}));
+                {
+                    // What the band is about to play: a gig, a duel, a battle.
+                    std::string mode = tr("MULTIPLAYER");
+                    if (multiMode == MultiMode::Band && careerTier < career.tiers.size())
+                        mode = tr(career::venues()[size_t(career.tiers[careerTier].venue)].name);
+                    else if (multiMode == MultiMode::BandDuel && duelRival >= 0)
+                        mode = std::string(tr("VS")) + " " + duel::rivals()[size_t(duelRival)].name;
+                    else if (multiMode == MultiMode::Battle)
+                        mode = tr("PLAYER VS PLAYER");
+                    auto h = stencil(68, ink::chrome, {116, 122, 138, 255});
+                    h.maxWidth = 1160;
+                    text(58, 24, mode, h);
+                    if (multiMode != MultiMode::Versus) {
+                        auto r = body(17, ink::acid);
+                        r.align = Align::Right;
+                        text(1224, 40, tr(multiMode == MultiMode::Battle ? "star phrases arm attacks: throw them with star power"
+                                          : multiMode == MultiMode::BandDuel ? "one band meter against the rival: everyone attacks"
+                                                                             : "one band meter: the band earns everyone's average stars"),
+                             r);
+                    }
+                }
                 {
                     auto sub = marker(26, ink::marker, -2);
                     tape(300, 118, 520, 50, -1);
@@ -4704,19 +5705,115 @@ int main(int argc, char **argv) {
                 const size_t n = multi->size();
                 // The wall is the room everyone is in, so it is drawn once behind
                 // every pane rather than once per pane, where the seams would show.
-                // The video is the same: one picture behind every board.
-                wall(ui, ink::crt);
-                backdrop(time - settings.videoMs / 1000);
+                // A band (or a battle) plays on a stage instead: the venue, the
+                // band, and the rival when there is one. A song's own video,
+                // when the player turned videos on, takes the stage's place.
+                if (multiMode != MultiMode::Versus && settings.stage && !video.active()) {
+                    stage::Cues cues;
+                    cues.time = time;
+                    cues.beat = song->tickAt(time) / song->resolution;
+                    int best = 1;
+                    for (size_t i = 0; i < n; ++i) {
+                        const auto &p = (*multi)[i];
+                        cues.hits += p.hits, cues.misses += p.misses, cues.power = cues.power || p.powerActive;
+                        best = std::max(best, p.multiplier());
+                    }
+                    cues.multiplier = best, cues.meter = multi->bandMeter(), cues.meterRed = Session::meterRed;
+                    cues.failed = multi->bandFailed;
+                    cues.venue = careerRun && careerTier < career.tiers.size() ? career.tiers[careerTier].venue
+                               : duelRival >= 0 && multiMode == MultiMode::BandDuel ? career::hostVenue(duelRival)
+                                                                                    : 6;
+                    dress(cues, nullptr);
+                    if (duelState) {
+                        cues.rival = duelRival, cues.rivalColor = duel::rivals()[size_t(duelRival)].color;
+                        cues.bandDuel = true;
+                        double hurt = -1e9;
+                        for (size_t i = 0; i < n; ++i)
+                            hurt = std::max(hurt, seatThrownAt[i]);
+                        cues.rivalHurtAt = hurt, cues.rivalStrikeAt = lastRivalStrike;
+                        cues.outcome = duelOutcome;
+                        if (duelOutcome && screen == Screen::Results)
+                            cues.time = ui, cues.beat = ui * 2.2, cues.rivalHurtAt = cues.rivalStrikeAt = -1e9;
+                    }
+                    stage::draw(cues);
+                } else {
+                    // The video is the same: one picture behind every board.
+                    wall(ui, ink::crt);
+                    backdrop(time - settings.videoMs / 1000);
+                }
+                // Against a rival the boards step aside while the boss walks on
+                // (the count-in) and when it is over, so the stage is the show.
+                const bool stageOnly = duelState && settings.stage &&
+                                       ((screen == Screen::Countdown && time < 1) || screen == Screen::Results);
                 // Each board wears its own player's highway and note colours.
                 Settings looks = settings;
-                for (size_t i = 0; i < n; ++i) {
+                for (size_t i = 0; i < (stageOnly ? 0 : n); ++i) {
                     const auto &p = (*multi)[i];
                     const auto &seat = seats[i < lobbySeats.size() ? lobbySeats[i] : i];
                     look::setViewport(i, n);
                     look::setPalette(size_t(seat.palette)); // prepared when the song started
                     looks.highway = seat.highway;
-                    looks.lefty = seat.lefty > 0;
+                    // An attack bends this player's board: mirrored, or the notes rushing in.
+                    const auto &fx = seatFx[i];
+                    const bool struck = fx.kind != duel::Attack::None && time < fx.until;
+                    looks.lefty = (seat.lefty > 0) != (struck && fx.kind == duel::Attack::Lefty);
+                    looks.travel = settings.travel * (struck && fx.kind == duel::Attack::Speed ? .55 : 1);
                     highway(*song, p, looks, time - settings.videoMs / 1000, seatFretsNow[i], ui, splitBoard);
+                    if (struck && fx.kind == duel::Attack::Blackout) {
+                        const Uint8 a = Uint8(250 - 20 * std::abs(std::sin(ui * 23 + double(i))));
+                        quad({402, 100}, {878, 100}, {960, 380}, {320, 380}, {4, 4, 6, a}, {4, 4, 6, a}, {4, 4, 6, a},
+                             {4, 4, 6, a});
+                        quad({320, 380}, {960, 380}, {1000, 490}, {280, 490}, {4, 4, 6, a}, {4, 4, 6, a}, {4, 4, 6, 0},
+                             {4, 4, 6, 0});
+                    }
+                    if (struck && fx.kind == duel::Attack::String) {
+                        const int lane = looks.lefty ? 4 - fx.lane : fx.lane;
+                        const float x = 640 + float(lane - 2) * 166;
+                        thickLine(x - 44, 590, x + 44, 676, 12, ink::blood);
+                        thickLine(x + 44, 590, x - 44, 676, 12, ink::blood);
+                        auto c = stencil(40, {255, 255, 255, 255}, {255, 120, 120, 255});
+                        c.align = Align::Center;
+                        text(x, 528, tr("{}x", fx.presses), c);
+                    }
+                    if (attackMode()) {
+                        // Who hit this board with what, and what this player holds.
+                        if (struck) {
+                            const SDL_Color rc = seatFrom[i] >= 0 || !duelState ? SDL_Color{255, 120, 60, 255}
+                                                 : SDL_Color{Uint8(duel::rivals()[size_t(duelRival)].color >> 16),
+                                                             Uint8(duel::rivals()[size_t(duelRival)].color >> 8),
+                                                             Uint8(duel::rivals()[size_t(duelRival)].color), 255};
+                            auto r = stencil(44, {255, 255, 255, 255}, rc);
+                            r.align = Align::Center, r.glow = alpha(rc, .8f);
+                            const std::string from = seatFrom[i] >= 0
+                                ? tr("P{}", (size_t(seatFrom[i]) < lobbySeats.size() ? lobbySeats[size_t(seatFrom[i])] : size_t(seatFrom[i])) + 1)
+                                : duelState ? std::string(duel::rivals()[size_t(duelRival)].name) : std::string();
+                            text(640, 300, from + ": " + tr(duel::attackName(fx.kind)) + "!", r);
+                        }
+                        if (seatArmed[i] > 0) {
+                            const float pulse = .6f + .4f * std::abs(std::sin(ui * 6));
+                            auto a = stencil(34, {255, 255, 255, 255}, {120, 220, 255, 255});
+                            a.glow = alpha(ink::power, .7f * pulse);
+                            text(46, 352, tr("ATTACK READY x{}", seatArmed[i]), a);
+                        }
+                        if (time - seatThrownAt[i] < 2 && seatThrown[i] != duel::Attack::None) {
+                            auto t = stencil(40, {200, 255, 120, 255}, {60, 160, 40, 255});
+                            t.align = Align::Center, t.glow = alpha(ink::acid, .6f);
+                            text(640, 240, tr("YOU THREW {}!", tr(duel::attackName(seatThrown[i]))), t);
+                        }
+                    }
+                    if (multi->isOut(i)) {
+                        // Out: the board goes dark until a bandmate's star power brings them back.
+                        rect(0, 0, W, H, {0, 0, 0, 170});
+                        auto o = stencil(110, {255, 90, 80, 255}, {120, 10, 10, 255});
+                        o.align = Align::Center, o.glow = alpha(ink::blood, .8f);
+                        text(640, 250, tr("OUT"), o);
+                        auto w = marker(34, ink::white, -2);
+                        w.align = Align::Center;
+                        text(640, 400, tr(multiMode == MultiMode::Battle ? "knocked out of the battle"
+                                          : multiMode == MultiMode::BandDuel ? "a bandmate's attack brings you back"
+                                                                             : "a bandmate's star power brings you back"),
+                             w);
+                    }
                     // A compact HUD: at a quarter of the screen the full one does
                     // not fit, and what matters mid-song is score, streak and how
                     // close the meter is to the floor.
@@ -4778,7 +5875,7 @@ int main(int argc, char **argv) {
                 look::setPalette(size_t(settings.palette)); // back to player one's for the menus
                 // Dividers, drawn full screen so they are one clean line rather
                 // than two half-lines meeting at a seam.
-                {
+                if (!stageOnly) {
                     const SDL_Color seam{20, 20, 24, 235};
                     if (n == 2)
                         rect(W / 2 - 2, 0, 4, H, seam);
@@ -4813,8 +5910,58 @@ int main(int argc, char **argv) {
                     rect(976, 54, 276 * progress, 3, ink::chrome);
                     glow(976 + 276 * progress, 55, 26, 26, alpha(ink::blood, .9f));
                 }
+                if ((multi->band || duelState) && (screen == Screen::Playing || screen == Screen::Countdown)) {
+                    // The band's one meter along the bottom; in a duel, pulling against the rival's.
+                    const float bw = 560, x0 = 640 - bw / 2, y0 = H - 40;
+                    rect(x0 - 12, y0 - 30, bw + 24, 62, {10, 10, 14, 215});
+                    const float bm = float(multi->bandMeter());
+                    const std::string bandLabel = careerRun && !career.band.empty() ? career.band : std::string(tr("THE BAND"));
+                    auto nm = body(16, ink::white);
+                    nm.maxWidth = duelState ? 260 : 540;
+                    if (duelState) {
+                        const auto &rv = duel::rivals()[size_t(duelRival)];
+                        const SDL_Color rc{Uint8(rv.color >> 16), Uint8(rv.color >> 8), Uint8(rv.color), 255};
+                        const float rw = float(duelState->rivalMeter);
+                        rect(x0, y0 - 6, (bw / 2 - 8) * bm, 14, ink::acid);
+                        rect(640 + 8 + (bw / 2 - 8) * (1 - rw), y0 - 6, (bw / 2 - 8) * rw, 14, rc);
+                        text(x0, y0 - 28, bandLabel, nm);
+                        nm.align = Align::Right;
+                        text(x0 + bw, y0 - 28, rv.name, nm);
+                        auto vs = stencil(24, {255, 196, 60, 255}, {206, 26, 20, 255});
+                        vs.align = Align::Center;
+                        text(640, y0 - 12, "VS", vs);
+                    } else {
+                        const bool red = bm < Session::meterRed;
+                        rect(x0, y0 - 6, bw, 14, {40, 40, 48, 255});
+                        rect(x0, y0 - 6, bw * float(MultiSession::bandFloor), 14, {120, 20, 20, 255});
+                        rect(x0, y0 - 6, bw * bm, 14, red ? ink::blood : bm > Session::meterGreen ? ink::acid : SDL_Color{255, 196, 40, 255});
+                        text(x0, y0 - 28, bandLabel + "  /  " + tr("BAND METER"), nm);
+                    }
+                    if (multi->savedAt > -1e8 && time - multi->savedAt < 2) {
+                        const float t = float((time - multi->savedAt) / 2);
+                        auto sv = stencil(72, {255, 255, 255, 255}, ink::power);
+                        sv.align = Align::Center, sv.glow = alpha(ink::power, .8f * (1 - t));
+                        text(640, 320 - 30 * t, tr("SAVED!"), sv);
+                    }
+                }
+                if (screen == Screen::Countdown && stageOnly) {
+                    // The boss walks on: name, title and a word for the band.
+                    const auto &rv = duel::rivals()[size_t(duelRival)];
+                    const SDL_Color rc{Uint8(rv.color >> 16), Uint8(rv.color >> 8), Uint8(rv.color), 255};
+                    const float a = std::min(1.0f, float(ui - countdownAt) * 3);
+                    rect(0, 470, W, 170, {0, 0, 0, Uint8(170 * a)});
+                    auto big = stencil(70, {255, 255, 255, Uint8(255 * a)}, alpha(rc, a));
+                    big.align = Align::Center, big.glow = alpha(rc, .8f * a);
+                    text(640, 478, rv.name, big);
+                    auto ti = marker(26, alpha({198, 200, 212, 255}, a), -1);
+                    ti.align = Align::Center;
+                    text(640, 556, tr(rv.title), ti);
+                    auto q = body(20, alpha(ink::white, a));
+                    q.align = Align::Center;
+                    text(640, 598, std::string("\"") + tr(rv.taunt) + "\"", q);
+                }
                 if (screen == Screen::Countdown) {
-                    rect(0, 0, W, H, {5, 5, 8, 120});
+                    rect(0, 0, W, H, {5, 5, 8, Uint8(stageOnly ? 40 : 120)});
                     const double left = std::max(0.0, 3 - (ui - countdownAt));
                     const float beat = float(std::ceil(left) - left); // 0 at each new number
                     const float pop = 1 + .35f * decay(beat, .35);
@@ -4823,21 +5970,65 @@ int main(int argc, char **argv) {
                     text(640, 232 - 150 * (pop - 1) * .5f, std::to_string(std::max(1, int(std::ceil(left)))), s);
                     auto ready = marker(30, {206, 208, 218, 255}, -3);
                     ready.align = Align::Center;
-                    text(640, 430, tr("get ready"), ready);
+                    if (!stageOnly)
+                        text(640, 430, tr("get ready"), ready);
                 }
                 if (screen == Screen::Paused || screen == Screen::Results) {
-                    rect(0, 0, W, H, {5, 5, 8, 238});
+                    rect(0, 0, W, H, {5, 5, 8, Uint8(stageOnly ? 70 : 238)});
                     auto heading = stencil(84, ink::chrome, {116, 122, 138, 255});
                     heading.align = Align::Center;
                     heading.glow = alpha(ink::blood, .8f), heading.glowSpread = 1.2f;
-                    text(640, 40, tr(screen == Screen::Paused ? "PAUSED" : "FINAL STANDINGS"), heading);
+                    std::string title = tr(screen == Screen::Paused ? "PAUSED" : "FINAL STANDINGS");
+                    std::string subtitle;
+                    if (screen == Screen::Results && multiMode == MultiMode::Battle && battleWinner >= 0) {
+                        const size_t w = size_t(battleWinner);
+                        title = tr("PLAYER {} WINS!", (w < lobbySeats.size() ? lobbySeats[w] : w) + 1);
+                    } else if (screen == Screen::Results && multiMode == MultiMode::BandDuel) {
+                        const auto &rv = duel::rivals()[size_t(duelRival)];
+                        title = tr(duelOutcome > 0 ? "VICTORY!" : "DEFEAT");
+                        subtitle = duelOutcome > 0 ? tr("The band beat {}", rv.name) : tr("{} wins this one. Throw more attacks!", rv.name);
+                    } else if (screen == Screen::Results && multiMode == MultiMode::Band) {
+                        title = tr(multi->bandFailed ? "BOOED OFF" : "GIG DONE");
+                    }
+                    text(640, 40, title, heading);
+                    if (screen == Screen::Results && multiMode == MultiMode::Band && !multi->bandFailed) {
+                        // The band's stars: everyone's average, rounded down.
+                        const SDL_Color gold{255, 196, 40, 255};
+                        for (int k = 0; k < 5; ++k)
+                            star(560 + k * 40, 150, 16, 0, k < bandStarsNow ? gold : SDL_Color{55, 55, 64, 255}, {18, 18, 22, 255});
+                        subtitle = tr("band stars: the average of everyone's");
+                    }
+                    if (screen == Screen::Results && !subtitle.empty()) {
+                        auto sub = marker(24, ink::marker, -1);
+                        sub.align = Align::Center;
+                        tape(640, 196, 760, 44, -1);
+                        text(640, 180, subtitle, sub);
+                    }
                     if (screen == Screen::Paused)
                         menu(640, 300, 62, {tr("RESUME"), tr("RESTART"), tr("QUIT TO SONG LIST")}, pauseRow, ui, 560, 34);
-                    if (screen == Screen::Results) {
+                    if (screen == Screen::Results && stageOnly) {
+                        // The stage stays in view: the band in a row along the bottom.
+                        rect(0, 520, W, 130, {5, 5, 8, 200});
+                        const float colW = float(W) / float(n);
+                        for (size_t i = 0; i < n; ++i) {
+                            const auto &p = (*multi)[i];
+                            const float cx = colW * (float(i) + .5f);
+                            const size_t seat = i < lobbySeats.size() ? lobbySeats[i] : i;
+                            auto who = stencil(28, ink::white, ink::dim);
+                            who.align = Align::Center;
+                            text(cx, 532, tr("PLAYER {}", seat + 1) + "  " + tr(p.track->instrument), who);
+                            auto sc = stencil(34);
+                            sc.align = Align::Center;
+                            text(cx, 568, grouped(int(p.score)), sc);
+                            for (int k = 0; k < 5; ++k)
+                                star(cx - 60 + k * 30, 626, 10, 0,
+                                     k < seatStars[i] ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255}, {18, 18, 22, 255});
+                        }
+                    } else if (screen == Screen::Results) {
                         const auto board = multi->standings();
                         for (size_t r = 0; r < board.size(); ++r) {
                             const auto &row = board[r];
-                            const float y = 168 + float(r) * 104;
+                            const float y = multiMode == MultiMode::Versus ? 168 + float(r) * 104 : 232 + float(r) * 98;
                             const bool winner = row.rank == 1;
                             tape(640, y + 42, 1020, 92, r % 2 ? .6f : -.6f, winner ? 1.f : .82f);
                             auto place = stencil(58, winner ? SDL_Color{255, 214, 84, 255} : ink::chrome,
@@ -4846,7 +6037,7 @@ int main(int argc, char **argv) {
                             const size_t seat = row.player < lobbySeats.size() ? lobbySeats[row.player] : row.player;
                             text(240, y + 16, tr("PLAYER {}", seat + 1), stencil(34, ink::white, ink::dim));
                             const auto &p = (*multi)[row.player];
-                            text(240, y + 58, p.track->instrument + "  /  " + difficultyName(p.track->difficulty),
+                            text(240, y + 58, std::string(tr(p.track->instrument)) + "  /  " + tr(difficultyName(p.track->difficulty)),
                                  body(18, ink::faint));
                             auto value = stencil(46);
                             value.align = Align::Right;
@@ -4857,12 +6048,20 @@ int main(int argc, char **argv) {
                             text(1100, y + 44, tr("{} streak", row.maxCombo), detail);
                             if (row.fullCombo && p.hits > 0)
                                 sticker(1178, y + 42, 32, -10, {255, 196, 40, 255}, "FC");
+                            if (multiMode == MultiMode::Band || multiMode == MultiMode::BandDuel)
+                                for (int k = 0; k < 5; ++k)
+                                    star(560 + k * 28, y + 74, 10, 0,
+                                         k < seatStars[row.player] ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255},
+                                         {18, 18, 22, 255});
                         }
                     }
                     auto note = marker(26, ink::dim, -2);
                     note.align = Align::Center;
                     if (screen == Screen::Results)
-                        text(640, 668, tr("A plays again   B returns to the song list"), note);
+                        text(640, 668, tr(careerRun ? "A plays again   B returns to the career"
+                                          : battleRun ? "A plays again   B returns to the battles"
+                                                      : "A plays again   B returns to the song list"),
+                             note);
                     else
                         hints({{glyphAccept, tr("SELECT")}, {glyphBack, tr("RESUME")}});
                 }
@@ -4870,9 +6069,106 @@ int main(int argc, char **argv) {
                     text(60, H - 28, message, marker(22, messageInk(), -1));
             } else if (session && song) {
                 double time = screen == Screen::Playing ? songTime() : frozen;
-                wall(ui, session->powerActive ? ink::power : ink::crt);
-                backdrop(time - settings.videoMs / 1000);
-                highway(*song, *session, settings, time - settings.videoMs / 1000, frets, ui);
+                // The stage, unless the song's own video is playing in its place.
+                if (settings.stage && !video.active()) {
+                    stage::Cues cues;
+                    cues.time = time;
+                    cues.beat = song->tickAt(time) / song->resolution;
+                    cues.combo = session->combo, cues.multiplier = session->multiplier();
+                    cues.hits = session->hits, cues.misses = session->misses;
+                    cues.power = session->powerActive, cues.failed = session->failed;
+                    cues.meter = session->meter, cues.meterRed = Session::meterRed;
+                    cues.held = frets;
+                    cues.venue = careerRun && careerTier < career.tiers.size() ? career.tiers[careerTier].venue : -1;
+                    dress(cues, nullptr);
+                    if (duelState) {
+                        cues.rival = duelRival, cues.rivalColor = duel::rivals()[size_t(duelRival)].color;
+                        cues.rivalHurtAt = duelState->thrownAt, cues.rivalStrikeAt = duelState->receivedAt;
+                        cues.outcome = duelOutcome;
+                        if (duelOutcome && screen == Screen::Results) // keep the celebration moving
+                            cues.time = ui, cues.beat = ui * 2.2, cues.rivalHurtAt = cues.rivalStrikeAt = -1e9;
+                    }
+                    stage::draw(cues);
+                } else {
+                    wall(ui, session->powerActive ? ink::power : ink::crt);
+                    backdrop(time - settings.videoMs / 1000);
+                }
+                // A rival's attack bends the highway: mirrored, or the notes rushing in.
+                Settings looks = settings;
+                if (duelState && duelState->suffering(duel::Attack::Lefty, time))
+                    looks.lefty = !looks.lefty;
+                if (duelState && duelState->suffering(duel::Attack::Speed, time))
+                    looks.travel *= .55;
+                highway(*song, *session, looks, time - settings.videoMs / 1000, frets, ui);
+                if (duelState) {
+                    const auto &rv = duel::rivals()[size_t(duelRival)];
+                    const SDL_Color rc = {Uint8(rv.color >> 16), Uint8(rv.color >> 8), Uint8(rv.color), 255};
+                    const auto &fx = duelState->onPlayer;
+                    // Blackout: the far end of the board goes dark, with a flicker.
+                    if (duelState->suffering(duel::Attack::Blackout, time)) {
+                        const Uint8 a = Uint8(250 - 20 * std::abs(std::sin(ui * 23)));
+                        rect(462, 140, 356, 200, {4, 4, 6, a});
+                        quad({438, 340}, {842, 340}, {880, 470}, {400, 470}, {4, 4, 6, a}, {4, 4, 6, a}, {4, 4, 6, 0},
+                             {4, 4, 6, 0});
+                    }
+                    // Broken string: the dead fret, and how many presses mend it.
+                    if (duelState->suffering(duel::Attack::String, time)) {
+                        const int lane = looks.lefty ? 4 - fx.lane : fx.lane;
+                        const float x = 640 + (lane - 2) * 116.5f;
+                        thickLine(x - 34, 566, x + 34, 634, 9, ink::blood);
+                        thickLine(x + 34, 566, x - 34, 634, 9, ink::blood);
+                        auto n = stencil(30, {255, 255, 255, 255}, {255, 120, 120, 255});
+                        n.align = Align::Center;
+                        text(x, 512, tr("{}x", fx.presses), n);
+                    }
+                    // The tug of war at the top: band against rival.
+                    const float pw = float(session->meter), rw = float(duelState->rivalMeter);
+                    rect(480, 14, 320, 40, {10, 10, 14, 200});
+                    rect(484, 20, 152 * pw, 12, ink::acid);
+                    rect(644 + 152 * (1 - rw), 20, 152 * rw, 12, rc);
+                    auto nm = body(15, ink::white);
+                    nm.maxWidth = 150;
+                    text(484, 34, career.band.empty() ? std::string(tr("YOU")) : career.band, nm);
+                    nm.align = Align::Right;
+                    text(796, 34, rv.name, nm);
+                    auto vs = stencil(22, {255, 196, 60, 255}, {206, 26, 20, 255});
+                    vs.align = Align::Center;
+                    text(640, 16, "VS", vs);
+                    // Attacks: armed in hand, thrown, and received.
+                    if (duelState->armed > 0) {
+                        const float pulse = .6f + .4f * std::abs(std::sin(ui * 6));
+                        auto a = stencil(26, {255, 255, 255, 255}, {120, 220, 255, 255});
+                        a.glow = alpha(ink::power, .7f * pulse);
+                        text(940, 440, tr("ATTACK READY x{}", duelState->armed), a);
+                    }
+                    if (time - duelState->thrownAt < 2.2) {
+                        auto t = stencil(34, {200, 255, 120, 255}, {60, 160, 40, 255});
+                        t.align = Align::Center, t.glow = alpha(ink::acid, .6f);
+                        text(640, 96, tr("YOU THREW {}!", tr(duel::attackName(duelState->thrown))), t);
+                    }
+                    if (time < fx.until && fx.kind != duel::Attack::None) {
+                        auto r = stencil(30, {255, 255, 255, 255}, rc);
+                        r.align = Align::Center, r.glow = alpha(rc, .8f);
+                        text(640, 96, tr("{}: {}!", rv.name, tr(duel::attackName(fx.kind))), r);
+                        const float left = float((fx.until - time) / (fx.until - fx.from));
+                        rect(540, 134, 200 * left, 5, rc);
+                    }
+                    // The rival walks on: name, title and a word for the band.
+                    if (time < 5.5) {
+                        const float in = std::min(1.0f, float(time) * 3), out = std::min(1.0f, float(5.5 - time) * 2);
+                        const float a = in * out;
+                        rect(0, 250, W, 170, {0, 0, 0, Uint8(170 * a)});
+                        auto big = stencil(64, {255, 255, 255, Uint8(255 * a)}, alpha(rc, a));
+                        big.align = Align::Center, big.glow = alpha(rc, .8f * a);
+                        text(640, 262, rv.name, big);
+                        auto ti = marker(26, alpha({198, 200, 212, 255}, a), -1);
+                        ti.align = Align::Center;
+                        text(640, 336, tr(rv.title), ti);
+                        auto q = body(20, alpha(ink::white, a));
+                        q.align = Align::Center;
+                        text(640, 378, std::string("\"") + tr(rv.taunt) + "\"", q);
+                    }
+                }
                 // Call the timing. A hit that the game cannot tell you was tight is a
                 // hit that feels the same as one scraped in at the edge of the window,
                 // which is why landing notes read as mushy.
@@ -4911,7 +6207,8 @@ int main(int argc, char **argv) {
                 text(46, 96, song->artist + "  /  " + tr(session->track->instrument) + " " +
                                  tr(difficultyName(session->track->difficulty)),
                      body(17, ink::dim));
-                if (settings.lyrics && !song->lyrics.empty()) {
+                // Not in a duel: the tug of war and the rival's call-outs use that space.
+                if (settings.lyrics && !song->lyrics.empty() && !duelState) {
                     // The phrase being sung, lit up to the syllable, on a dark band
                     // over the far end of the board; between phrases, the next one
                     // shows dimmed a moment before it starts.
@@ -5298,6 +6595,159 @@ int main(int argc, char **argv) {
                     text(484, 12, line, style);
                 }
             }
+#ifndef __SWITCH__
+            // Desktop screenshots of the career screens for development:
+            // SWITCH_HERO_OPEN=career|shop|setup [--screenshot FILE.bmp]
+            if (const char *open = std::getenv("SWITCH_HERO_OPEN"); open && !smoke) {
+                static int frames = 0;
+                const std::string o = open;
+                if (frames == 0 && (screen == Screen::Main || screen == Screen::Language) &&
+                    (o == "band" || o == "bandsetup" || o == "battle" || o == "multi")) {
+                    // Band career, battles and band play, for screenshots:
+                    // SWITCH_HERO_OPEN=band|bandsetup|battle|multi, SWITCH_HERO_BEATEN=n (rivals beaten),
+                    // SWITCH_HERO_MULTI=band|duel|battle, SWITCH_HERO_PLAYERS=2..4, SWITCH_HERO_SONG=part of a title,
+                    // SWITCH_HERO_RESULT=win|lose, SWITCH_HERO_FX=lefty|speed|blackout|string (on player one).
+                    bandCareer = true;
+                    career = career::Career{};
+                    career.bandMode = bandCareer;
+                    if (o != "bandsetup") {
+                        career.tiers = buildTiers(2);
+                        career.active = !career.tiers.empty(), career.band = career::bandName(careerSeed + 3);
+                        career.difficulty = 2, career.cash = 4200;
+                        if (const char *b = std::getenv("SWITCH_HERO_BEATEN")) {
+                            for (int r = 0; r < std::atoi(b); ++r)
+                                career.beaten.insert(r);
+                            for (const auto &t : career.tiers)
+                                for (const auto &g : t.songs)
+                                    career.recordBand(g, 4);
+                        }
+                    }
+                    careerSetup = o == "bandsetup" ? 2 : -1, careerBand = career::bandName(careerSeed + 3);
+                    if (const char *t = std::getenv("SWITCH_HERO_TIER"))
+                        careerTier = std::min(size_t(std::atoi(t)), career.tiers.empty() ? 0 : career.tiers.size() - 1);
+                    if (const char *r = std::getenv("SWITCH_HERO_ROW"))
+                        careerSong = battleRow = size_t(std::atoi(r));
+                    if (std::getenv("SWITCH_HERO_BANDMODE"))
+                        battleBand = 1;
+                    screen = Screen::Career;
+                    if (o == "battle") {
+                        // Pretend a solo career has met the first rivals too.
+                        bandCareer = false;
+                        bandSave = career, soloSave = career, soloSave.bandMode = false;
+                        screen = Screen::Battle;
+                    }
+                    if (o == "multi") {
+                        const std::string m = std::getenv("SWITCH_HERO_MULTI") ? std::getenv("SWITCH_HERO_MULTI") : "band";
+                        multiMode = m == "duel" ? MultiMode::BandDuel : m == "battle" ? MultiMode::Battle : MultiMode::Band;
+                        careerRun = multiMode != MultiMode::Battle, battleRun = multiMode == MultiMode::Battle;
+                        careerTier = multiMode == MultiMode::BandDuel ? career.tiers.size() - 1 : std::min<size_t>(careerTier, 3);
+                        duelRival = multiMode == MultiMode::BandDuel ? career.tiers.back().rival : -1;
+                        std::string want = std::getenv("SWITCH_HERO_SONG") ? std::getenv("SWITCH_HERO_SONG") : "";
+                        fs::path folder = multiMode == MultiMode::BandDuel ? root / career.tiers.back().duel.folder
+                                                                           : root / career.tiers[careerTier].songs[0].folder;
+                        for (const auto &e : entries)
+                            if (!want.empty() && e.name.find(want) != std::string::npos)
+                                folder = e.folder;
+                        song = std::make_unique<Song>(loadSong(folder));
+                        multiplayer = true;
+                        openLobby();
+                        const int players = std::getenv("SWITCH_HERO_PLAYERS") ? std::atoi(std::getenv("SWITCH_HERO_PLAYERS")) : 2;
+                        for (int p = 0; p < std::clamp(players, 2, 4); ++p) {
+                            seats[size_t(p)].joined = true;
+                            if (lobbyParts.size() > 1 && p == 1)
+                                seats[1].partRow = 1; // the bass, when the song has one
+                            seats[size_t(p)].diffRow = nearestDifficulty(*song, lobbyParts[size_t(seats[size_t(p)].partRow)], 2);
+                        }
+                        startMulti();
+                        if (!std::getenv("SWITCH_HERO_COUNTDOWN")) {
+                            audio.pause(false);
+                            restartClock();
+                            screen = Screen::Playing;
+                        }
+                    }
+                }
+                if (o == "multi" && multi && frames > 0) {
+                    // Nobody is holding a pad: keep the meters up, and stage what was asked for.
+                    for (size_t i = 0; i < multi->size(); ++i)
+                        if (!multi->isOut(i))
+                            (*multi)[i].meter = std::max((*multi)[i].meter, .55 + .1 * double(i));
+                    if (std::getenv("SWITCH_HERO_OUT") && multi->size() > 1)
+                        multi->out.resize(multi->size(), 0), multi->out[1] = 1;
+                    if (const char *fx = std::getenv("SWITCH_HERO_FX")) {
+                        const std::string f = fx;
+                        auto &e = seatFx[0];
+                        e.kind = f == "lefty" ? duel::Attack::Lefty : f == "speed" ? duel::Attack::Speed
+                               : f == "blackout" ? duel::Attack::Blackout : duel::Attack::String;
+                        e.from = 0, e.until = 1e9, e.lane = 1, e.presses = 4, seatFrom[0] = duelState ? -1 : 1;
+                        seatArmed[1] = 2;
+                    }
+                    if (duelState)
+                        duelState->rivalMeter = std::min(duelState->rivalMeter, .42);
+                    if (const char *r = std::getenv("SWITCH_HERO_RESULT"); r && frames == 200 && screen == Screen::Playing) {
+                        const bool win = std::string(r) == "win";
+                        if (duelState)
+                            duelState->rivalMeter = win ? 0 : 1;
+                        if (multiMode == MultiMode::Battle)
+                            multi->out.resize(multi->size(), 0), multi->out[1] = 1;
+                        for (size_t i = 0; i < multi->size(); ++i)
+                            (*multi)[i].hits = int((*multi)[i].state.size()) * (9 - int(i)) / 10, (*multi)[i].score = 180000 - 30000 * double(i),
+                            (*multi)[i].maxCombo = 240 - 70 * int(i);
+                        audio.pause(true);
+                        screen = Screen::Results;
+                        screenChangedAt = now();
+                        finishMulti(!win && multiMode == MultiMode::Band);
+                    }
+                }
+                if (frames == 0 && o == "duel") {
+                    // A solo Expert career duel: SWITCH_HERO_OPEN=duel SWITCH_HERO_RIVAL=n.
+                    bandCareer = false;
+                    career = career::Career{};
+                    career.tiers = buildTiers(3);
+                    career.active = true, career.difficulty = 3, career.band = career::bandName(careerSeed);
+                    const int want = std::getenv("SWITCH_HERO_RIVAL") ? std::atoi(std::getenv("SWITCH_HERO_RIVAL")) : 4;
+                    for (size_t t = 0; t < career.tiers.size(); ++t)
+                        if (career.tiers[t].rival == want)
+                            careerTier = t;
+                    const auto &tier = career.tiers[careerTier];
+                    song = std::make_unique<Song>(loadSong(root / tier.duel.folder));
+                    trackIndex = size_t(std::max(0, findTrack(*song, "Guitar", nearestDifficulty(*song, "Guitar", 3))));
+                    careerRun = true, duelRun = true, duelRival = tier.rival, careerSong = tier.songs.size();
+                    start();
+                    restartClock();
+                    screen = Screen::Playing;
+                }
+                if (o == "duel" && session && frames > 0)
+                    session->meter = .7;
+                if (frames == 0 && o == "menu")
+                    screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
+                else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
+                    if (o == "setup") {
+                        careerSetup = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 2, careerBand = career::bandName(careerSeed);
+                    } else {
+                        if (!career.active) {
+                            std::vector<std::pair<fs::path, std::pair<std::string, std::string>>> pool;
+                            for (const auto &e : entries)
+                                if (e.error.empty())
+                                    pool.push_back({e.folder, {e.name, e.artist}});
+                            career.tiers = career::buildSetlists(pool, career.difficulty);
+                            career.active = !career.tiers.empty(), career.band = career::bandName(careerSeed);
+                            career.cash = 1850;
+                        }
+                        careerSetup = -1;
+                    }
+                    if (const char *t = std::getenv("SWITCH_HERO_TIER"))
+                        careerTier = size_t(std::atoi(t));
+                    if (const char *r = std::getenv("SWITCH_HERO_ROW"))
+                        careerSong = shopRow = size_t(std::atoi(r));
+                    screen = o == "shop" ? Screen::Shop : Screen::Career;
+                }
+                const int at = std::getenv("SWITCH_HERO_FRAMES") ? std::atoi(std::getenv("SWITCH_HERO_FRAMES")) : 120;
+                if (++frames == at && !shot.empty()) {
+                    screenshot(shot);
+                    running = false;
+                }
+            }
+#endif
             if (smoke && ++smokeFrames == 360) {
                 if (screen != Screen::Playing || session->hits < 2 || !audio.error().empty())
                     throw std::runtime_error("Virtual controller gameplay smoke failed");

@@ -4,20 +4,95 @@ A five-fret rhythm game for Nintendo Switch homebrew, written in C++17 and SDL2.
 It plays Clone Hero-style song folders, downloads charts from
 [Chorus Encore](https://www.enchor.us/) in-game, works with Joy-Cons, a Pro
 Controller or a Wii guitar, and seats up to four players in split screen. It
-speaks English and Brazilian Portuguese. It is an independent implementation, not a port of
+speaks English, Brazilian Portuguese and Spanish. It is an independent implementation, not a port of
 Clone Hero's proprietary source.
 
-![Gameplay](docs/gameplay.jpg)
+![The stage behind the highway](docs/stage.jpg)
 
-| Title menu | Song list |
+| Star power at the stadium | The garage |
 |---|---|
-| ![Title menu](docs/title.jpg) | ![Song list](docs/song-list.jpg) |
-| **Difficulty select** | **Results** |
-| ![Difficulty select](docs/difficulty.jpg) | ![Results](docs/results.jpg) |
-| **Customize** | **Practice** |
-| ![Customize](docs/customize.jpg) | ![Practice](docs/practice.jpg) |
-| **Multiplayer lobby** | **Four players** |
-| ![Multiplayer lobby](docs/lobby.jpg) | ![Four players](docs/multiplayer.jpg) |
+| ![Star power](docs/stage-power.jpg) | ![The garage](docs/venue-garage.jpg) |
+| **New career** | **The road** |
+| ![New career](docs/career-new.jpg) | ![Career](docs/career.jpg) |
+| **The shop** | **A rival duel** |
+| ![Shop](docs/shop.jpg) | ![Duel](docs/duel.jpg) |
+| **Duel won** | **Band career: the Inferno** |
+| ![Duel won](docs/duel-won.jpg) | ![The Inferno](docs/band-career.jpg) |
+| **Lived, the final boss** | **Lived beaten** |
+| ![Lived](docs/lived.jpg) | ![Lived beaten](docs/lived-beaten.jpg) |
+| **Out: a bandmate's star power saves you** | **Band result: everyone's average** |
+| ![Out](docs/band-out.jpg) | ![Band result](docs/band-result.jpg) |
+| **Battle menu** | **Player vs player** |
+| ![Battle](docs/battle.jpg) | ![Battle attack](docs/battle-attack.jpg) |
+| **Harder careers go further** | **Capitã Maré, the harbour boss** |
+| ![Expert career](docs/career-expert.jpg) | ![Capitã Maré](docs/boss-captain.jpg) |
+| **Grizzlo, the glacier boss** | **Zorg Nebula, the orbital boss** |
+| ![Grizzlo](docs/boss-grizzlo.jpg) | ![Zorg Nebula](docs/boss-zorg.jpg) |
+
+## Stage, career, band career and battles
+
+The 3D stage, the career, rival duels, the band career and battles come from
+[RBonaldi's fork](https://github.com/RBonaldi/switch-hero), merged in 0.4
+with its history kept. Every character, venue and rival is original to this game; none of them
+is, or is meant to suggest, a real musician or another game's cast.
+
+**The stage.** A low-poly 3D scene generated every frame: an original band
+(Nina on vocals, Caio on guitar, Luna on bass and Bento on drums), truss lights,
+an LED wall and a crowd. It plays along with you: everyone moves to the beat and
+harder as the multiplier climbs, the guitarist strums on your hits and follows the
+frets you hold, flinches on a miss, and star power turns the lights blue, raises
+the guitar and sends sparks up. The room goes red when the crowd turns on you.
+The camera cuts between shots every eight bars, mostly from above the crowd.
+Customize > Stage turns it off for the plain wall.
+
+**Career.** From a garage to a stadium in eight venues, with setlists built from
+your own library, easiest charts first: four songs and an encore each. Clear three
+songs to unlock the encore; play the encore to unlock the next venue. Each venue
+dresses the stage its own way (brick and bare bulbs, a sunset sky, side screens),
+and the crowd grows with it. New stars earn cash for a shop of guitar finishes,
+jackets and fire columns, previewed live on stage. Career stars come from the
+same records as Quickplay, so nothing you have already played is lost.
+
+**Rival duels.** After the encore of the club, the festival and the stadium, a
+rival waits: Dona Rubi (a blues queen with a resonator), Viktor Kade (a shredder
+with a double-neck) and MK-77 (a robot). It is one on one: the band clears the
+stage. Star phrases arm attacks instead of star power, and both sides throw them:
+lefty flip, overdrive, blackout and a broken string you mash to mend. Run the
+rival's meter dry, or finish the song ahead, to win a prize and the next venue.
+The winner celebrates on stage; the loser hangs their head.
+
+**Harder careers go further.** Each step of difficulty adds one more venue past
+the stadium, with a boss of its own: Medium adds the Harbour Barge and
+Capitã Maré (a pirate captain with a tricorn and an anchor guitar), Hard adds the
+Glacier Festival and Grizzlo (a yeti with a flying V of ice), and Expert adds
+the Orbital Arena and Zorg Nebula (a three-eyed alien with a flying-saucer
+guitar), then the Inferno, where Lived is the final boss of an Expert career
+too. Each boss is a little sharper than the last. Careers saved before this
+are dealt again on Medium and up, keeping the band, cash, shop and rivals beaten.
+
+**Band career (2 to 4 players).** The same road, played by a band on one docked
+console: each player picks a part (guitar, bass, rhythm, keys) and difficulty in
+the lobby. The band shares one meter, the average of everyone's. A player whose
+own meter runs dry drops out and their board goes dark until a bandmate deploys
+star power; the band is booed off when its average runs dry. The band earns the
+average of everyone's stars, rounded down, so nobody gets carried. The club,
+festival and stadium rivals face the whole band (everyone throws attacks; the
+rival hits one board at a time), and after the stadium comes a ninth venue, the
+Inferno, home of the final boss: **Lived**, a cartoon eighties album-cover devil
+whose name is the word spelled backwards. He plays *Shout at the Devil* when
+your library has it (the Neversoft chart on Chorus Encore covers all four
+difficulties plus bass and drums), and otherwise the heaviest chart you have.
+The band career is saved apart from the solo one, in `band.cfg`.
+
+**Battle menu.** Rematch any rival a career has reached, alone or as a band
+(Lived is band-only), or play player vs player on any song: star phrases arm
+attacks, star power throws one at the leader, an empty meter knocks you out,
+and the last one standing wins. Battles pay nothing and unlock nothing.
+
+**Status of these additions:** built and played on the desktop build, with
+automated tests for the career, duel and band rules (`tests/career_tests.cpp`,
+`tests/duel_tests.cpp`, `tests/multiplayer_tests.cpp`), and cross-compiled for the Switch. Frame pacing of the
+3D stage on a console still needs checking with the timing overlay.
 
 What changed in this release is in [CHANGELOG.md](CHANGELOG.md).
 

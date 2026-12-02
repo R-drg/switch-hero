@@ -1,12 +1,46 @@
 # Changelog
 ## 0.4
 
-The 0.4 release fixes the open issues and adds what landed since 0.3.1: songs
-missing from the list, swapped guitar frets, rebindable star power and open
-notes, the SSL error on downloads, lyrics, previews before downloading, FTP
-song uploads, background video and Wii guitars in multiplayer. It passes the
+The 0.4 release brings in the career, the 3D stage, rival duels, the band
+career, battles and bosses from RBonaldi's fork (RBonaldi/switch-hero), fixes
+the open issues and adds what landed since 0.3.1: songs missing from the
+list, swapped guitar frets, rebindable star power and open notes, the SSL
+error on downloads, lyrics, previews before downloading, FTP song uploads,
+background video and Wii guitars in multiplayer. It passes the
 desktop tests and the Switch cross-build. The items marked *(hardware)* still
 need a run on a console.
+
+### Stage *(from RBonaldi's fork)*
+- A low-poly 3D stage behind the highway with an original band that plays
+  along: moves to the beat, flinches on misses, lights up in star power.
+  Options > Customize > Stage turns it off. A song's background video, when
+  turned on, plays in the stage's place.
+
+### Career *(from RBonaldi's fork)*
+- From a garage to a stadium, with setlists built from your own library as a
+  difficulty ladder (lightest charts first). Clear three songs for the
+  encore; the encore opens the next venue. Stars earn cash for a shop of
+  guitars, jackets and fire columns.
+- Each step of difficulty adds a venue past the stadium with its own boss:
+  Capitã Maré (Medium), Grizzlo (Hard), Zorg Nebula (Expert), and then the
+  Inferno, where Lived is the final boss.
+
+### Duels and battles
+- Rival duels: star phrases arm attacks (lefty flip, overdrive, blackout,
+  broken string) and the rival throws them back. Attacks fire on the star
+  power button, whatever it is bound to.
+- Battle menu: rematch any rival a career has reached, alone or as a band,
+  or player vs player on any song.
+
+### Band career *(hardware)*
+- Two to four players on one docked console share one band meter; a player
+  who runs dry is out until a bandmate's star power saves them, and the band
+  earns the average of everyone's stars.
+
+### Saves
+- Career saves move to `career.cfg` version 3 (older careers are dealt again,
+  keeping band, cash, shop and rivals beaten); the band career is saved in
+  `band.cfg`. Progress in `scores.cfg` is untouched.
 
 ### Song list *(hardware)*
 - One folder the console couldn't read stopped the whole scan, so every song
