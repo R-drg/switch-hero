@@ -4482,10 +4482,6 @@ int main(int argc, char **argv) {
                     text(60, 664, message, marker(22, messageInk(), -1));
                 hints({{glyphAccept, tr("SELECT")}, {glyphBack, tr("QUIT")}});
                 {
-                    // The author's signature, scrawled in the corner of the mixtape.
-                    auto sign = marker(34, {246, 240, 222, 255}, -4);
-                    sign.align = Align::Right, sign.glow = alpha(ink::blood, .7f), sign.glowSpread = 1.2f;
-                    text(1236, 624, "Rafael Bonaldi", sign);
                     auto version = body(15, ink::faint);
                     version.align = Align::Right;
                     text(1236, 684, "v" SWITCH_HERO_VERSION, version);
