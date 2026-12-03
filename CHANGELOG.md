@@ -1,4 +1,35 @@
 # Changelog
+## 0.4.1
+
+Smoother song starts, a lighter stage and a cleaner main menu. It passes the
+desktop smoke test and the Switch cross-build; none of it has been timed on a
+console yet.
+
+### Performance
+- Starting a song no longer freezes the screen: the chart and the audio stems
+  open on a loader thread, with a loading notice if it takes a moment. This
+  covers career gigs, battles, quickplay, practice, multiplayer and restarts.
+- Starting a new career (or rebuilding an old one's setlists) reads every
+  chart in the library; that now happens behind a notice instead of a frozen
+  screen.
+- The 3D stage costs about a quarter less CPU a frame: flat triangles are lit
+  once, and the depth sort no longer moves whole triangles around.
+- The background check of the card waits for the song to end before swapping
+  the list in, so it never writes the cache to the card mid-song.
+
+### Layout
+- The main menu has a smaller logo, its entries in three spaced groups, and
+  the description of the entry under the cursor on the right.
+- The in-song HUD is regrouped: a smaller score panel on the left and the
+  multiplier, star power and rock meter together on the right, all in one
+  band beside the near half of the board, so the stage above stays clear.
+  The song label is smaller and the controls reminder fades after the first
+  bars.
+- Songs that ship their own video.webm carry a VIDEO tag in the song list.
+- The shop shows ten items at a time and scrolls, instead of running off its
+  plate into the button hints.
+- The signature is gone from the main menu.
+
 ## 0.4
 
 The 0.4 release brings in the career, the 3D stage, rival duels, the band

@@ -902,13 +902,13 @@ void Audio::stop() {
     generated = 0;
     paused = true;
 }
-void Audio::load(const Song &song) {
+void Audio::load(const Song &song, std::shared_ptr<Prepared> ready) {
     songGain = 1;
-    loadStreams(song, std::max(2.0, 2.0 - song.offset), 0, true);
+    loadStreams(song, std::max(2.0, 2.0 - song.offset), 0, true, std::move(ready));
 }
-void Audio::loadAt(const Song &song, double audioSeconds, double lead) {
+void Audio::loadAt(const Song &song, double audioSeconds, double lead, std::shared_ptr<Prepared> ready) {
     songGain = 1;
-    loadStreams(song, lead, std::max(0.0, audioSeconds), true);
+    loadStreams(song, lead, std::max(0.0, audioSeconds), true, std::move(ready));
     base = std::max(0.0, audioSeconds);
 }
 void Audio::rewind(double audioSeconds, double lead) {
@@ -979,7 +979,7 @@ void Audio::playPrepared(std::shared_ptr<Prepared> prepared) {
 void Audio::preview(const Song &song, double startSeconds) {
     playPrepared(prepare(song.audio, song.duration + song.offset, std::max(0.0, startSeconds)));
 }
-void Audio::loadStreams(const Song &song, double lead, double startSeconds, bool prime) {
+void Audio::loadStreams(const Song &song, double lead, double startSeconds, bool prime, std::shared_ptr<Prepared> ready) {
     start();
     stop();
     failed = false;
@@ -992,9 +992,13 @@ void Audio::loadStreams(const Song &song, double lead, double startSeconds, bool
     totalDuration = song.duration + song.offset + 2;
     std::vector<std::unique_ptr<Stream>> loaded;
     bool anyGuitar = false;
-    for (auto &p : song.audio) {
-        auto stream = std::make_unique<Stream>(p);
-        if (startSeconds > 0)
+    // Stems a loader thread already opened (and seeked) stand in for opening
+    // them here, which on a slow card is what used to freeze the screen.
+    const bool opened = ready && ready->streams.size() == song.audio.size();
+    for (size_t i = 0; i < song.audio.size(); ++i) {
+        const auto &p = song.audio[i];
+        auto stream = opened ? std::move(ready->streams[i]) : std::make_unique<Stream>(p);
+        if (!opened && startSeconds > 0)
             stream->decoder->seek(startSeconds);
         stream->gain = songGain * musicVolume; // start at the level it will ramp to
 

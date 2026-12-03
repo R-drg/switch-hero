@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -101,10 +102,10 @@ struct Lighting {
 } lit;
 V3 col3(SDL_Color c) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f}; }
 
-SDL_Color shadeVertex(V3 base, V3 n, V3 p) {
-    const V3 v = norm(cam.pos - p);
+// `v` is the unit direction from the surface to the camera.
+SDL_Color shadeVertex(V3 base, V3 n, V3 v) {
     const float kd = std::max(0.0f, dot(n, lit.keyDir)), fd = std::max(0.0f, dot(n, lit.fillDir));
-    const float rim = std::pow(1 - std::max(0.0f, dot(n, v)), 3.0f);
+    const float grazing = 1 - std::max(0.0f, dot(n, v)), rim = grazing * grazing * grazing;
     V3 c = {base.x * (lit.ambient.x + lit.key.x * kd + lit.fill.x * fd),
             base.y * (lit.ambient.y + lit.key.y * kd + lit.fill.y * fd),
             base.z * (lit.ambient.z + lit.key.z * kd + lit.fill.z * fd)};
@@ -112,6 +113,7 @@ SDL_Color shadeVertex(V3 base, V3 n, V3 p) {
     return rgb(int(std::min(1.0f, c.x) * 255), int(std::min(1.0f, c.y) * 255), int(std::min(1.0f, c.z) * 255));
 }
 
+bool same(V3 a, V3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 struct Tri {
     SDL_Vertex v[3];
     float depth;
@@ -134,11 +136,20 @@ void tri(V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc, V3 base) {
     if (va.z < .2f || vb.z < .2f || vc.z < .2f)
         return;
     Tri t;
-    const V3 ps[3] = {va, vb, vc}, ws[3] = {a, b, c}, ns[3] = {na, nb, nc};
+    const V3 ps[3] = {va, vb, vc}, ns[3] = {na, nb, nc};
+    // The stage is a few thousand triangles rebuilt every frame, so the
+    // shading is kept lean: one direction to the camera per triangle (they are
+    // small on screen), and a flat triangle is lit once for all three corners.
+    const V3 toCamera = norm(cam.pos - centre);
+    const bool flat = same(na, nb) && same(na, nc);
+    SDL_Color shared{};
+    if (emissive)
+        shared = rgb(int(clamp01(base.x) * 255), int(clamp01(base.y) * 255), int(clamp01(base.z) * 255));
+    else if (flat)
+        shared = shadeVertex(base, norm(na), toCamera);
     for (int i = 0; i < 3; ++i) {
         t.v[i].position = cam.screen(ps[i]);
-        t.v[i].color = emissive ? rgb(int(clamp01(base.x) * 255), int(clamp01(base.y) * 255), int(clamp01(base.z) * 255))
-                                : shadeVertex(base, norm(ns[i]), ws[i]);
+        t.v[i].color = emissive || flat ? shared : shadeVertex(base, norm(ns[i]), toCamera);
         t.v[i].tex_coord = {0, 0};
     }
     t.depth = std::max({va.z, vb.z, vc.z}) * .5f + (va.z + vb.z + vc.z) / 6;
@@ -151,12 +162,31 @@ void flatQuad(V3 a, V3 b, V3 c, V3 d, V3 n, V3 base) {
 }
 // Draws everything queued so far, far to near, and empties the queue.
 void flushTris() {
-    std::sort(tris.begin(), tris.end(), [](const Tri &a, const Tri &b) { return a.depth > b.depth; });
-    vbuf.clear(), ibuf.clear();
-    for (const auto &t : tris) {
-        const int base = int(vbuf.size());
-        vbuf.insert(vbuf.end(), t.v, t.v + 3);
-        ibuf.insert(ibuf.end(), {base, base + 1, base + 2});
+    // A few thousand triangles a frame: a radix sort over the depths' bits (a
+    // positive float orders the same as its bit pattern) sorts small keys in
+    // three linear passes, instead of comparing and moving 64-byte triangles.
+    static std::vector<std::pair<uint32_t, uint32_t>> order, spare;
+    order.resize(tris.size()), spare.resize(tris.size());
+    for (size_t i = 0; i < tris.size(); ++i) {
+        uint32_t bits;
+        std::memcpy(&bits, &tris[i].depth, sizeof bits);
+        order[i] = {~bits, uint32_t(i)}; // inverted: furthest first
+    }
+    for (int shift = 0; shift < 33; shift += 11) {
+        uint32_t count[2049] = {};
+        for (const auto &o : order)
+            ++count[((o.first >> shift) & 2047) + 1];
+        for (int k = 0; k < 2048; ++k)
+            count[k + 1] += count[k];
+        for (const auto &o : order)
+            spare[count[(o.first >> shift) & 2047]++] = o;
+        order.swap(spare);
+    }
+    vbuf.resize(tris.size() * 3), ibuf.resize(tris.size() * 3);
+    for (size_t i = 0; i < order.size(); ++i) {
+        const Tri &t = tris[order[i].second];
+        for (size_t k = 0; k < 3; ++k)
+            vbuf[i * 3 + k] = t.v[k], ibuf[i * 3 + k] = int(i * 3 + k);
     }
     if (!vbuf.empty())
         mesh(nullptr, vbuf, ibuf);

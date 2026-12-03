@@ -15,6 +15,8 @@ struct LibraryEntry {
     // The folder's file names when it was read. A song whose files are
     // unchanged reuses its title and artist rather than opening song.ini again.
     uint64_t signature = 0;
+    // Whether the folder ships its own background video (video.webm).
+    bool video = false;
 };
 bool operator==(const LibraryEntry &a, const LibraryEntry &b);
 

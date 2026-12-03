@@ -1232,9 +1232,14 @@ void hints(const std::vector<std::pair<std::string, std::string>> &items, float 
 // A vertical menu. The selected item is written in Sharpie on a strip of
 // tape; the rest are stamped in chrome, dimmed when they cannot be picked.
 void menu(float cx, float y, float spacing, const std::vector<std::string> &items, int selected, double ui,
-          float width = 440, float size = 34, const std::vector<bool> &enabled = {}) {
+          float width = 440, float size = 34, const std::vector<bool> &enabled = {},
+          const std::vector<int> &groups = {}, float groupGap = 0) {
     for (int i = 0; i < int(items.size()); ++i) {
-        const float cy = y + i * spacing;
+        // `groups` lists the rows that open a new group, set apart by groupGap.
+        float cy = y + i * spacing;
+        for (int g : groups)
+            if (i >= g)
+                cy += groupGap;
         const bool on = i == selected, live = enabled.empty() || enabled[size_t(i)];
         if (on) {
             const float angle = (hash01(uint32_t(i) * 131) - .5f) * 3;
@@ -2173,7 +2178,11 @@ int main(int argc, char **argv) {
         };
         // Setlists for a new (or rebuilt) career; a band career saves its boss's
         // song for the Inferno instead of a venue.
-        auto buildTiers = [&](int difficulty) {
+        // Weighing the setlists reads every chart in the library, which takes
+        // seconds on a big card: tiersJob() gathers what that needs on the main
+        // thread and returns the slow part, which touches nothing shared and so
+        // can run on a loader thread behind a loading notice.
+        auto tiersJob = [&](int difficulty) {
             std::vector<std::pair<fs::path, std::pair<std::string, std::string>>> pool;
             // Band careers and Expert careers end in the Inferno, against Lived.
             const bool inferno = bandCareer || difficulty == 3;
@@ -2183,14 +2192,39 @@ int main(int argc, char **argv) {
             for (const auto &e : entries)
                 if (e.error.empty() && (boss.folder.empty() || e.folder.filename().string() != boss.folder))
                     pool.push_back({e.folder, {e.name, e.artist}});
-            auto tiers = career::buildSetlists(pool, difficulty);
-            if (inferno && !tiers.empty()) {
-                if (boss.folder.empty())
-                    boss = bossSong(tiers);
-                career::addFinalBoss(tiers, boss);
-            }
-            return tiers;
+            return [pool = std::move(pool), boss, inferno, difficulty]() mutable {
+                auto tiers = career::buildSetlists(pool, difficulty);
+                if (inferno && !tiers.empty()) {
+                    // Without the boss's own song, the heaviest chart dealt.
+                    if (boss.folder.empty())
+                        for (const auto &t : tiers)
+                            for (const auto &g : t.songs)
+                                if (boss.folder.empty() || g.rating > boss.rating)
+                                    boss = g;
+                    career::addFinalBoss(tiers, boss);
+                }
+                return tiers;
+            };
         };
+        auto buildTiers = [&](int difficulty) { return tiersJob(difficulty)(); };
+        std::future<std::vector<career::Tier>> tiersBuilding;
+        bool tiersForNew = false; // a new career, or an old one's setlists dealt again
+        // A song start in flight: the chart (for a career gig or a rival) and
+        // the stems are opened on a loader thread, so picking a song never
+        // freezes the screen while the card is read. Input waits meanwhile.
+        struct Launch {
+            std::unique_ptr<Song> song;
+            std::shared_ptr<Audio::Prepared> audio;
+            std::string error;
+        };
+        enum class LaunchKind { None, Solo, Multi, Gig, Rival };
+        std::future<Launch> launching;
+        LaunchKind launchKind = LaunchKind::None;
+        std::shared_ptr<Audio::Prepared> readyAudio; // what start() and startMulti() take over
+        bool launchDuel = false, launchTogether = false;
+        int launchRival = -1;
+        double busySince = 0;
+        auto busy = [&]() { return launchKind != LaunchKind::None || tiersBuilding.valid(); };
         // A rival is open in the Battle menu once a career has reached them.
         career::Career soloSave, bandSave;
         auto rivalReached = [&](const career::Career &c, int r) {
@@ -2263,11 +2297,11 @@ int main(int argc, char **argv) {
                 if (practiceMode) {
                     double lead;
                     const double at = practiceAudio(lead);
-                    audio.loadAt(*song, at, lead);
+                    audio.loadAt(*song, at, lead, std::move(readyAudio));
                     runStart = practiceFrom;
                     practiceLoops = 0, lastLoopPct = -1;
                 } else {
-                    audio.load(*song);
+                    audio.load(*song, std::move(readyAudio));
                     runStart = 0;
                 }
                 multi.reset(); // single player owns the screen again
@@ -2444,7 +2478,7 @@ int main(int argc, char **argv) {
                     look::prepareBoard(highwayThemes[size_t(seats[p].highway)].surface);
                 }
                 look::preparePalette(size_t(settings.palette));
-                audio.load(*song);
+                audio.load(*song, std::move(readyAudio));
                 multi = std::make_unique<MultiSession>(*song, tracks, settings.hitWindow);
                 lobbySeats = whose;
                 openVideo();
@@ -2492,6 +2526,38 @@ int main(int argc, char **argv) {
                 message = e.what();
                 screen = Screen::Library;
             }
+        };
+        // Starts a song without stalling the frame: `folder` is a chart still to
+        // load (a career gig, a rival's song); otherwise the song in hand starts.
+        auto launch = [&](LaunchKind kind, fs::path folder = {}, bool withAudio = true) {
+            if (busy() || (folder.empty() && !song))
+                return;
+            double at = 0;
+            if (kind == LaunchKind::Solo && practiceMode) {
+                double lead;
+                at = practiceAudio(lead);
+            }
+            std::vector<fs::path> stems;
+            double length = 0;
+            if (folder.empty())
+                stems = song->audio, length = song->duration + song->offset;
+            launchKind = kind, busySince = now();
+            launching = std::async(std::launch::async, [folder = std::move(folder), stems = std::move(stems), length, at,
+                                                        withAudio]() mutable {
+                runInBackground();
+                Launch l;
+                try {
+                    if (!folder.empty()) {
+                        l.song = std::make_unique<Song>(loadSong(folder));
+                        stems = l.song->audio, length = l.song->duration + l.song->offset;
+                    }
+                    if (withAudio)
+                        l.audio = Audio::prepare(std::move(stems), length, at);
+                } catch (const std::exception &e) {
+                    l.error = e.what();
+                }
+                return l;
+            });
         };
         // The difficulty rows run easy to expert, top to bottom.
         auto selectedPart = [&]() { return parts.empty() ? std::string() : parts[size_t(partRow)]; };
@@ -2629,7 +2695,7 @@ int main(int argc, char **argv) {
                 message = tr("Controller disconnected");
             }
             const auto *keys = SDL_GetKeyboardState(nullptr);
-            auto key = [&](SDL_Scancode k) { return keys[k] && !previousKeys[k]; };
+            auto key = [&](SDL_Scancode k) { return !busy() && keys[k] && !previousKeys[k]; };
             auto press = [&](int b) { return bool(pressed & bit(b)); };
             bool up = press(11) || key(SDL_SCANCODE_UP), down = press(12) || key(SDL_SCANCODE_DOWN),
                  left = press(13) || key(SDL_SCANCODE_LEFT), right = press(14) || key(SDL_SCANCODE_RIGHT);
@@ -2697,6 +2763,11 @@ int main(int argc, char **argv) {
                                 !(screen == Screen::Calibrate && !calibration.done()) && remapping < 0 && !diagnostics;
             back = back || (bBacks && press(0));
             bool secondary = press(2) || (guitarMenu && press(yellowFret));
+            // Nothing is pressed while a song or the setlists load: the screen
+            // keeps drawing, but the choice just made cannot be changed under it.
+            const bool inputHeld = busy();
+            if (inputHeld)
+                up = down = left = right = accept = back = pause = secondary = false, pressed = 0;
             uint8_t frets = fretsHeld(buttons, ctl.frets);
             SDL_Scancode fretKeys[] = {SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D, SDL_SCANCODE_F,
                                        SDL_SCANCODE_G};
@@ -2768,17 +2839,11 @@ int main(int argc, char **argv) {
                             if (career.stale) {
                                 // Setlists from before they were weighed by their charts: deal them
                                 // again as a ladder, keeping the band, cash, shop and beaten rivals.
-                                auto tiers = buildTiers(career.difficulty);
-                                if (!tiers.empty()) {
-                                    career.tiers = std::move(tiers);
-                                    career.stale = false;
-                                    saveCareer();
-                                    careerNews = career.staleFrom == 2
-                                                     ? tr("New venues and bosses for your difficulty: the road goes on past the stadium")
-                                                     : tr("Setlists rebuilt: easiest charts first, harder every venue");
-                                    career.staleFrom = 0;
-                                    careerCash.clear(), careerNewsAt = now();
-                                }
+                                tiersForNew = false, busySince = now();
+                                tiersBuilding = std::async(std::launch::async, [job = tiersJob(career.difficulty)]() mutable {
+                                    runInBackground();
+                                    return job();
+                                });
                             }
                             // Open on the furthest venue reached.
                             careerTier = 0;
@@ -2843,26 +2908,12 @@ int main(int argc, char **argv) {
                     careerSetup = -1;
                     screen = Screen::Main;
                 } else if (accept) {
-                    auto tiers = buildTiers(careerSetup);
-                    if (tiers.empty()) {
-                        audio.playSfx(Sfx::Back);
-                        message = tr("Add some songs first: the career builds its setlists from your library");
-                    } else {
-                        const auto keep = career; // a restart keeps cash and the shop
-                        career = career::Career{};
-                        career.active = true, career.band = careerBand, career.difficulty = careerSetup;
-                        career.bandMode = bandCareer;
-                        career.tiers = std::move(tiers);
-                        if (keep.active)
-                            career.cash = keep.cash, career.owned = keep.owned, career.guitar = keep.guitar,
-                            career.jacket = keep.jacket, career.pyro = keep.pyro;
-                        saveCareer();
-                        careerSetup = -1, careerTier = 0, careerSong = 0;
-                        careerNews = tr("{} is born. First stop: {}", career.band,
-                                        tr(career::venues()[size_t(career.tiers[0].venue)].name));
-                        careerCash.clear(), careerNewsAt = now();
-                        audio.playSfx(Sfx::Win, .6f);
-                    }
+                    audio.playSfx(Sfx::Select, .7f);
+                    tiersForNew = true, busySince = now();
+                    tiersBuilding = std::async(std::launch::async, [job = tiersJob(careerSetup)]() mutable {
+                        runInBackground();
+                        return job();
+                    });
                 }
             } else if (screen == Screen::Career) {
                 const size_t tiers = career.tiers.size();
@@ -2908,37 +2959,13 @@ int main(int argc, char **argv) {
                         audio.playSfx(Sfx::Back);
                         message = tr("The crowd wants more first: clear three songs to unlock the encore");
                     } else {
+                        // The chart and its stems load behind the screen; the gig
+                        // starts where the launch lands (see finishLaunch).
                         const auto &gig = isDuel ? tier.duel : tier.songs[careerSong];
-                        try {
-                            auto loaded = std::make_unique<Song>(loadSong(root / gig.folder));
-                            const int d = nearestDifficulty(*loaded, "Guitar", career.difficulty);
-                            const int t = findTrack(*loaded, "Guitar", d);
-                            if (t < 0)
-                                throw std::runtime_error(tr("This song has no guitar part"));
-                            song = std::move(loaded);
-                            trackIndex = size_t(t);
-                            longestSustain = 0;
-                            for (const auto &track : song->tracks)
-                                for (const auto &note : track.notes)
-                                    for (double end : note.end)
-                                        longestSustain = std::max(longestSustain, end - note.time);
-                            careerHadEncore = career.encoreOpen(scores, careerTier);
-                            careerHadNext = career.tierOpen(scores, careerTier + 1);
-                            practiceMode = false, multiplayer = false, careerRun = true;
-                            duelRun = isDuel, duelRival = isDuel ? tier.rival : -1;
-                            message.clear();
-                            audio.playSfx(Sfx::Select);
-                            if (bandCareer) {
-                                // The band picks its parts in the lobby, then plays together.
-                                duelRun = false, multiplayer = true;
-                                multiMode = isDuel ? MultiMode::BandDuel : MultiMode::Band;
-                                openLobby();
-                            } else
-                                start();
-                        } catch (const std::exception &e) {
-                            audio.playSfx(Sfx::Back);
-                            message = e.what();
-                        }
+                        message.clear();
+                        audio.playSfx(Sfx::Select);
+                        launchDuel = isDuel, launchRival = isDuel ? tier.rival : -1;
+                        launch(LaunchKind::Gig, root / gig.folder, !bandCareer);
                     }
                 }
             } else if (screen == Screen::Battle) {
@@ -2977,32 +3004,10 @@ int main(int argc, char **argv) {
                         career::Gig gig = rivalSong(rivalReached(bandSave, r) ? bandSave : soloSave, r);
                         if (gig.folder.empty())
                             gig = rivalSong(bandSave, r).folder.empty() ? rivalSong(soloSave, r) : rivalSong(bandSave, r);
-                        try {
-                            auto loaded = std::make_unique<Song>(loadSong(root / gig.folder));
-                            const int t = findTrack(*loaded, "Guitar", nearestDifficulty(*loaded, "Guitar", settings.difficulty));
-                            if (t < 0)
-                                throw std::runtime_error(tr("This song has no guitar part"));
-                            song = std::move(loaded);
-                            trackIndex = size_t(t);
-                            longestSustain = 0;
-                            for (const auto &track : song->tracks)
-                                for (const auto &note : track.notes)
-                                    for (double end : note.end)
-                                        longestSustain = std::max(longestSustain, end - note.time);
-                            duelRival = r, battleRun = true;
-                            message.clear();
-                            audio.playSfx(Sfx::Select);
-                            if (together) {
-                                multiplayer = true, duelRun = false, multiMode = MultiMode::BandDuel;
-                                openLobby();
-                            } else {
-                                multiplayer = false, duelRun = true, multiMode = MultiMode::Versus;
-                                start();
-                            }
-                        } catch (const std::exception &e) {
-                            audio.playSfx(Sfx::Back);
-                            message = e.what();
-                        }
+                        message.clear();
+                        audio.playSfx(Sfx::Select);
+                        launchRival = r, launchTogether = together;
+                        launch(LaunchKind::Rival, root / gig.folder, !together);
                     }
                 }
             } else if (screen == Screen::Shop) {
@@ -3060,7 +3065,7 @@ int main(int argc, char **argv) {
                         practiceFrom = practiceList[practiceFirst].time;
                         practiceTo = practiceLast + 1 < n ? practiceList[practiceLast + 1].time : song->duration;
                         audio.playSfx(Sfx::Select);
-                        start();
+                        launch(LaunchKind::Solo);
                     }
                 } else if (back) {
                     audio.playSfx(Sfx::Back);
@@ -3141,10 +3146,10 @@ int main(int argc, char **argv) {
                     }
                     // Plus, from any joined seat, starts the song.
                     if (seatPress(6))
-                        startMulti();
+                        launch(LaunchKind::Multi);
                 }
                 if (screen == Screen::Lobby && (pause || key(SDL_SCANCODE_SPACE)))
-                    startMulti();
+                    launch(LaunchKind::Multi);
             } else if (screen == Screen::Library && confirmDelete) {
                 if (up || down || left || right) {
                     deleteRow = 1 - deleteRow;
@@ -3317,7 +3322,7 @@ int main(int argc, char **argv) {
                             if (practiceMode)
                                 openSections();
                             else
-                                start();
+                                launch(LaunchKind::Solo);
                         }
                     } else if (back) {
                         audio.playSfx(Sfx::Back);
@@ -3862,7 +3867,7 @@ int main(int argc, char **argv) {
                 if (screen == Screen::Results && now() - screenChangedAt >= resultsLockout) {
                     if (accept) {
                         audio.playSfx(Sfx::Select);
-                        startMulti();
+                        launch(LaunchKind::Multi);
                     } else if (back) {
                         audio.stop();
                         audio.playSfx(Sfx::Back);
@@ -3886,7 +3891,7 @@ int main(int argc, char **argv) {
                         screen = Screen::Countdown;
                     } else if (accept && pauseRow == 1) {
                         audio.playSfx(Sfx::Select);
-                        startMulti();
+                        launch(LaunchKind::Multi);
                     } else if (accept && pauseRow == 2) {
                         audio.stop();
                         audio.playSfx(Sfx::Back);
@@ -4102,7 +4107,7 @@ int main(int argc, char **argv) {
                     if (practiceMode)
                         restartLoop();
                     else
-                        start();
+                        launch(LaunchKind::Solo);
                 } else if (accept && pauseRow == 2) {
                     audio.stop();
                     audio.playSfx(Sfx::Select, .7f);
@@ -4178,7 +4183,7 @@ int main(int argc, char **argv) {
                     screen = careerRun ? Screen::Career : battleRun ? Screen::Battle : Screen::Library;
                 } else if (accept && resultRow == 1) {
                     audio.playSfx(Sfx::Select);
-                    start();
+                    launch(LaunchKind::Solo);
                 } else if (accept && resultRow == 2 && (careerRun || battleRun)) {
                     audio.stop();
                     audio.playSfx(Sfx::Back);
@@ -4224,7 +4229,10 @@ int main(int argc, char **argv) {
             }
             // The background check of the card: when it finds the cached list out
             // of date, swap in the fresh one, keeping the cursor on its song.
-            if (refresh.valid() && refresh.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            // Not during a song: swapping the list in sorts it and writes the cache
+            // to the card, and a write there is a hitch the player would feel.
+            if (refresh.valid() && screen != Screen::Playing && screen != Screen::Countdown &&
+                refresh.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 std::vector<Entry> fresh;
                 try {
                     fresh = refresh.get();
@@ -4255,6 +4263,105 @@ int main(int argc, char **argv) {
                         selectEntry();
                     saveLibrary();
                 }
+            }
+            // The setlists a loader thread dealt: a new career begins, or an old
+            // one keeps its band, cash, shop and beaten rivals on the new ladder.
+            if (tiersBuilding.valid() && tiersBuilding.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                std::vector<career::Tier> tiers;
+                try {
+                    tiers = tiersBuilding.get();
+                } catch (const std::exception &e) {
+                    SDL_Log("Switch Hero: %s", e.what());
+                }
+                if (tiersForNew && tiers.empty()) {
+                    audio.playSfx(Sfx::Back);
+                    message = tr("Add some songs first: the career builds its setlists from your library");
+                } else if (tiersForNew) {
+                    const auto keep = career; // a restart keeps cash and the shop
+                    career = career::Career{};
+                    career.active = true, career.band = careerBand, career.difficulty = careerSetup;
+                    career.bandMode = bandCareer;
+                    career.tiers = std::move(tiers);
+                    if (keep.active)
+                        career.cash = keep.cash, career.owned = keep.owned, career.guitar = keep.guitar,
+                        career.jacket = keep.jacket, career.pyro = keep.pyro;
+                    saveCareer();
+                    careerSetup = -1, careerTier = 0, careerSong = 0;
+                    careerNews = tr("{} is born. First stop: {}", career.band,
+                                    tr(career::venues()[size_t(career.tiers[0].venue)].name));
+                    careerCash.clear(), careerNewsAt = now();
+                    audio.playSfx(Sfx::Win, .6f);
+                } else if (!tiers.empty()) {
+                    career.tiers = std::move(tiers);
+                    career.stale = false;
+                    saveCareer();
+                    careerNews = career.staleFrom == 2
+                                     ? tr("New venues and bosses for your difficulty: the road goes on past the stadium")
+                                     : tr("Setlists rebuilt: easiest charts first, harder every venue");
+                    career.staleFrom = 0;
+                    careerCash.clear(), careerNewsAt = now();
+                    careerTier = 0;
+                    for (size_t t = 0; t < career.tiers.size(); ++t)
+                        if (career.tierOpen(scores, t))
+                            careerTier = t;
+                    careerSong = 0;
+                }
+            }
+            // A song start landing: the stems are open, so starting is cheap now.
+            if (launchKind != LaunchKind::None && launching.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                Launch l = launching.get();
+                const LaunchKind kind = launchKind;
+                launchKind = LaunchKind::None;
+                if (l.error.empty())
+                    readyAudio = std::move(l.audio);
+                if (kind == LaunchKind::Solo)
+                    start(); // without the stems it opens them itself and reports why it cannot
+                else if (kind == LaunchKind::Multi)
+                    startMulti();
+                else
+                    try {
+                        if (!l.error.empty())
+                            throw std::runtime_error(l.error);
+                        const bool gig = kind == LaunchKind::Gig;
+                        const int t = findTrack(*l.song, "Guitar",
+                                                nearestDifficulty(*l.song, "Guitar", gig ? career.difficulty : settings.difficulty));
+                        if (t < 0)
+                            throw std::runtime_error(tr("This song has no guitar part"));
+                        song = std::move(l.song);
+                        trackIndex = size_t(t);
+                        longestSustain = 0;
+                        for (const auto &track : song->tracks)
+                            for (const auto &note : track.notes)
+                                for (double end : note.end)
+                                    longestSustain = std::max(longestSustain, end - note.time);
+                        practiceMode = false;
+                        if (gig) {
+                            careerHadEncore = career.encoreOpen(scores, careerTier);
+                            careerHadNext = career.tierOpen(scores, careerTier + 1);
+                            multiplayer = false, careerRun = true;
+                            duelRun = launchDuel, duelRival = launchRival;
+                            if (bandCareer) {
+                                // The band picks its parts in the lobby, then plays together.
+                                duelRun = false, multiplayer = true;
+                                multiMode = launchDuel ? MultiMode::BandDuel : MultiMode::Band;
+                                openLobby();
+                            } else
+                                start();
+                        } else {
+                            duelRival = launchRival, battleRun = true;
+                            if (launchTogether) {
+                                multiplayer = true, duelRun = false, multiMode = MultiMode::BandDuel;
+                                openLobby();
+                            } else {
+                                multiplayer = false, duelRun = true, multiMode = MultiMode::Versus;
+                                start();
+                            }
+                        }
+                    } catch (const std::exception &e) {
+                        audio.playSfx(Sfx::Back);
+                        message = e.what();
+                    }
+                readyAudio.reset();
             }
             // Background chart loads: start one once the cursor rests, install it
             // when it lands, and let superseded ones finish and drop.
@@ -4444,27 +4551,30 @@ int main(int argc, char **argv) {
                 hints({{glyphAccept, tr("SELECT")}});
             } else if (screen == Screen::Main) {
                 wall(ui, ink::crt);
-                auto title = stencil(112, ink::chrome, {116, 122, 138, 255});
+                // The logo, then the menu in three groups (careers, playing, the
+                // rest) with air between them; what the row under the cursor
+                // does is said once, on the right, under the mixtape.
+                auto title = stencil(88, ink::chrome, {116, 122, 138, 255});
                 title.glow = alpha(ink::crt, .55f), title.glowSpread = 1.2f;
-                text(70, 40, "SWITCH", title);
-                auto burning = stencil(112, {255, 196, 60, 255}, {206, 26, 20, 255});
+                text(70, 34, "SWITCH", title);
+                auto burning = stencil(88, {255, 196, 60, 255}, {206, 26, 20, 255});
                 burning.glow = alpha(ink::blood, .85f), burning.glowSpread = 1.25f;
-                text(94, 134, "HERO", burning);
-                text(110, 246, tr("burned mixtape vol. 1"), marker(30, {198, 200, 212, 255}, -3));
-                text(560, 226, "\\m/", marker(38, {150, 152, 166, 255}, -14));
-                star(1210, 120, 18, 12, {255, 198, 44, 255}, {18, 18, 22, 255});
-                star(40, 560, 13, -8, {226, 32, 44, 255}, {18, 18, 22, 255});
-                burnedCd(930, 360, 200, ui);
-                tape(930, 610, 230, 56, -3);
+                text(88, 108, "HERO", burning);
+                text(98, 198, tr("burned mixtape vol. 1"), marker(26, {198, 200, 212, 255}, -3));
+                text(452, 176, "\\m/", marker(34, {150, 152, 166, 255}, -14));
+                star(1210, 96, 18, 12, {255, 198, 44, 255}, {18, 18, 22, 255});
+                star(40, 600, 13, -8, {226, 32, 44, 255}, {18, 18, 22, 255});
+                burnedCd(930, 306, 190, ui);
+                tape(930, 544, 230, 56, -3);
                 {
                     auto s = marker(26, ink::marker, -3);
                     s.align = Align::Center;
-                    text(930, 592, tr(entries.size() == 1 ? "{} SONG" : "{} SONGS", entries.size()), s);
+                    text(930, 526, tr(entries.size() == 1 ? "{} SONG" : "{} SONGS", entries.size()), s);
                 }
-                menu(330, 300, 37,
+                menu(300, 276, 40,
                      {tr("CAREER"), tr("BAND CAREER"), tr("QUICKPLAY"), tr("PRACTICE"), tr("MULTIPLAYER"), tr("BATTLE"),
                       tr("DOWNLOAD SONGS"), tr("OPTIONS"), tr("QUIT")},
-                     mainRow, ui, 400, 25);
+                     mainRow, ui, 400, 24, {}, {2, 6}, 14);
                 static const char *const blurbs[] = {"from the garage to the stadium",
                                                      "two to four players, one band, all the way to the Inferno",
                                                      "pick a song from your library", "loop a section until you nail it",
@@ -4472,10 +4582,10 @@ int main(int argc, char **argv) {
                                                      "rematch the rivals, or battle each other",
                                                      "grab charts from chorus encore",
                                                      "controls, calibration and gameplay", "back to the homebrew menu"};
-                auto blurb = body(18, ink::dim);
-                blurb.align = Align::Center;
+                auto blurb = body(20, ink::dim);
+                blurb.align = Align::Center, blurb.maxWidth = 620;
                 // Say why the multiplayer entry will refuse before it is picked, not after.
-                text(330, 640, tr((mainRow == 1 || mainRow == 4) && !platform::docked() ? "dock the console to play multiplayer"
+                text(930, 612, tr((mainRow == 1 || mainRow == 4) && !platform::docked() ? "dock the console to play multiplayer"
                                                                                        : blurbs[mainRow]),
                      blurb);
                 if (!message.empty())
@@ -4824,11 +4934,19 @@ int main(int argc, char **argv) {
                     text(60, 28, tr("SHOP"), head);
                     text(64, 104, tr("looks for the stage"), marker(24, {198, 200, 212, 255}, -2));
                     cashLine();
-                    plate(50, 150, 600, 40.f + 40 * float(items.size()));
+                    // Ten rows at a time, following the cursor, so the list keeps
+                    // inside its plate and clear of the button hints.
+                    const size_t shown = std::min<size_t>(10, items.size());
+                    const size_t first = std::min(shopRow > 4 ? shopRow - 4 : 0, items.size() - shown);
+                    plate(50, 150, 600, 40.f + 40 * float(shown));
+                    if (first > 0)
+                        text(350, 152, "^", body(15, ink::dim));
+                    if (first + shown < items.size())
+                        text(350, 172 + 40 * float(shown), "v", body(15, ink::dim));
                     static const char *const kinds[3] = {"guitar", "jacket", "stage"};
-                    for (size_t i = 0; i < items.size(); ++i) {
+                    for (size_t i = first; i < first + shown; ++i) {
                         const auto &it = items[i];
-                        const float y = 168 + 40 * float(i);
+                        const float y = 168 + 40 * float(i - first);
                         if (i == shopRow) {
                             rect(64, y - 2, 572, 38, {255, 255, 255, 26});
                             rect(64, y - 2, 5, 38, ink::acid);
@@ -5000,6 +5118,12 @@ int main(int argc, char **argv) {
                         auto sub = body(17, {58, 58, 64, 255});
                         sub.angle = angle, sub.maxWidth = 520;
                         text(cx - 284, cy + 4, entries[index].error.empty() ? entries[index].artist : tr("UNSUPPORTED SONG"), sub);
+                        if (entries[index].video) {
+                            // The song ships its own video: a small play-button tag.
+                            rect(cx + 222, cy + 6, 70, 20, {18, 18, 22, 235});
+                            quad({cx + 230, cy + 10}, {cx + 240, cy + 16}, {cx + 230, cy + 22}, {cx + 230, cy + 16}, ink::acid);
+                            text(cx + 245, cy + 8, tr("VIDEO"), body(13, ink::white));
+                        }
                         if (on) {
                             text(cx - 340, cy - 34, ">", marker(48, ink::acid, angle));
                             const float wobble = 1 + .04f * std::sin(float(ui) * 4);
@@ -6135,7 +6259,7 @@ int main(int argc, char **argv) {
                         const float pulse = .6f + .4f * std::abs(std::sin(ui * 6));
                         auto a = stencil(26, {255, 255, 255, 255}, {120, 220, 255, 255});
                         a.glow = alpha(ink::power, .7f * pulse);
-                        text(940, 440, tr("ATTACK READY x{}", duelState->armed), a);
+                        text(960, 566, tr("ATTACK READY x{}", duelState->armed), a);
                     }
                     if (time - duelState->thrownAt < 2.2) {
                         auto t = stencil(34, {200, 255, 120, 255}, {60, 160, 40, 255});
@@ -6194,15 +6318,19 @@ int main(int argc, char **argv) {
                     }
                 }
                 // Song label on a strip of tape, as if written on the CD case.
-                tape(250, 52, 450, 60, -1.5f);
+                tape(214, 46, 360, 48, -1.5f);
                 {
-                    auto s = marker(28, ink::marker, -1.5f);
-                    s.align = Align::Center, s.maxWidth = 390;
-                    text(250, 34, plainTitle(song->name), s);
+                    auto s = marker(23, ink::marker, -1.5f);
+                    s.align = Align::Center, s.maxWidth = 310;
+                    text(214, 31, plainTitle(song->name), s);
                 }
-                text(46, 96, song->artist + "  /  " + tr(session->track->instrument) + " " +
-                                 tr(difficultyName(session->track->difficulty)),
-                     body(17, ink::dim));
+                {
+                    auto by = body(15, ink::dim);
+                    by.maxWidth = 380;
+                    text(46, 82, song->artist + "  /  " + tr(session->track->instrument) + " " +
+                                     tr(difficultyName(session->track->difficulty)),
+                         by);
+                }
                 // Not in a duel: the tug of war and the rival's call-outs use that space.
                 if (settings.lyrics && !song->lyrics.empty() && !duelState) {
                     // The phrase being sung, lit up to the syllable, on a dark band
@@ -6253,62 +6381,66 @@ int main(int argc, char **argv) {
                 // The read-outs are bolted to an amp faceplate rather than floating on
                 // the wall. Unanchored text sitting in the dark is what makes a HUD
                 // read as debug output with a nice font; a panel gives the numbers a
-                // surface, a shadow and a shared light.
-                plate(38, 158, 252, 330);
+                // surface, a shadow and a shared light. The panel and the gauges
+                // opposite sit in one band beside the near half of the board,
+                // leaving the stage above them clear.
+                plate(38, 322, 236, 214);
                 // Engraved rules, cut into the panel: a dark score with a lit lower
                 // lip, the way a stamped line catches light from above.
                 auto engrave = [](float y) {
-                    rect(62, y, 204, 1, {0, 0, 0, 150});
-                    rect(62, y + 1, 204, 1, {176, 180, 192, 42});
+                    rect(62, y, 188, 1, {0, 0, 0, 150});
+                    rect(62, y + 1, 188, 1, {176, 180, 192, 42});
                 };
-                text(62, 186, tr("SCORE"), stencil(20, ink::dim, ink::faint));
+                text(62, 344, tr("SCORE"), stencil(18, ink::dim, ink::faint));
                 {
                     // Shrink long scores to the plate rather than running off it, and
                     // keep them centred on the same line.
                     const std::string value = std::to_string(int(session->score));
-                    const float size = fitSize(value, stencil(62), 204);
+                    const float size = fitSize(value, stencil(54), 188);
                     const float pop = 1 + .12f * decay(ui - scorePopAt, .22);
                     auto s = stencil(size * pop);
                     if (session->powerActive)
                         s.glow = alpha(ink::power, .5f), s.glowSpread = 1.2f;
-                    text(58, 208 + (62 - size) * .5f - size * (pop - 1) * .5f, value, s);
+                    text(60, 364 + (54 - size) * .5f - size * (pop - 1) * .5f, value, s);
                 }
-                engrave(282);
-                text(64, 292, tr("streak"), marker(26, ink::dim, -3));
-                text(58, 314, std::to_string(session->combo), stencil(60, session->combo ? ink::acid : ink::faint,
+                engrave(432);
+                // The streak is the number to watch; the hit rate is a glance.
+                text(64, 442, tr("streak"), marker(22, ink::dim, -3));
+                text(60, 464, std::to_string(session->combo), stencil(46, session->combo ? ink::acid : ink::faint,
                                                                        session->combo ? SDL_Color{110, 190, 30, 255} : ink::faint));
-                engrave(392);
-                const int judged = session->hits + session->misses;
-                text(62, 412, tr("{}% HIT", judged ? session->hits * 100 / judged : 100), body(24, ink::white));
-                // Clear of the panel's bottom screws.
-                text(62, 442, tr("{} missed", session->misses), body(17, ink::faint));
+                {
+                    const int judged = session->hits + session->misses;
+                    auto rate = body(18, ink::dim);
+                    rate.align = Align::Right;
+                    text(250, 490, std::to_string(judged ? session->hits * 100 / judged : 100) + "%", rate);
+                }
                 {
                     const float pop = 1 + .3f * decay(ui - multiplierPopAt, .35);
                     const float spin = 9 + 14 * decay(ui - multiplierPopAt, .35);
                     if (session->multiplier() >= 4)
-                        glow(1104, 226, 220 * pop, 220 * pop, alpha(session->powerActive ? ink::power : ink::blood, .45f));
-                    sticker(1104, 226, 56 * pop, spin, session->powerActive ? ink::power : ink::blood,
+                        glow(1090, 376, 200 * pop, 200 * pop, alpha(session->powerActive ? ink::power : ink::blood, .45f));
+                    sticker(1090, 376, 50 * pop, spin, session->powerActive ? ink::power : ink::blood,
                             "x" + std::to_string(session->multiplier()));
                 }
-                text(940, 372, "STAR POWER", stencil(20, ink::dim, ink::faint));
+                text(990, 452, "STAR POWER", stencil(17, ink::dim, ink::faint));
                 if (const float fill = decay(time - session->lastWhammyGain, .25); fill > 0)
-                    glow(1056, 414, 300, 80, alpha(ink::power, .5f * fill)); // the bar is filling from a whammy
-                ledMeter(940, 404, 232, 20, 12, float(session->power), session->powerActive, ui);
+                    glow(1090, 488, 280, 80, alpha(ink::power, .5f * fill)); // the bar is filling from a whammy
+                ledMeter(990, 478, 200, 18, 12, float(session->power), session->powerActive, ui);
                 if (session->powerActive)
-                    text(940, 442, tr("BURNING"), marker(24, ink::power, -2));
+                    text(990, 506, tr("BURNING"), marker(22, ink::power, -2));
                 else if (session->power >= .5 && std::fmod(ui, 1.0) < .6)
-                    text(940, 442, tr(settings.wiiGuitar ? "hit MINUS !" : "hit X !"), marker(24, ink::acid, -3));
+                    text(990, 506, tr(settings.wiiGuitar ? "hit MINUS !" : "hit X !"), marker(22, ink::acid, -3));
                 if (practiceMode) {
                     // Practice cannot fail, so the loop takes the rock meter's place.
-                    plate(940, 480, 290, 118);
-                    text(962, 498, tr("PRACTICE"), stencil(20, ink::dim, ink::faint));
+                    plate(972, 548, 258, 112);
+                    text(992, 564, tr("PRACTICE"), stencil(18, ink::dim, ink::faint));
                     std::string range = practiceList.empty() ? std::string() : sectionName(practiceList[practiceFirst].name);
                     if (practiceLast != practiceFirst && practiceLast < practiceList.size())
                         range += " - " + sectionName(practiceList[practiceLast].name);
                     auto r = body(17, ink::white);
-                    r.maxWidth = 250;
-                    text(962, 524, range, r);
-                    text(962, 552,
+                    r.maxWidth = 220;
+                    text(992, 588, range, r);
+                    text(992, 616,
                          lastLoopPct < 0 ? tr("loop {}", practiceLoops + 1)
                                          : tr("loop {}   last {}%", practiceLoops + 1, lastLoopPct),
                          marker(22, ink::acid, -2));
@@ -6317,16 +6449,16 @@ int main(int argc, char **argv) {
                     const bool danger = session->inRed() && !session->noFail;
                     auto label = stencil(18, danger ? ink::blood : ink::dim, danger ? ink::blood : ink::faint);
                     label.align = Align::Center;
-                    text(1232, 128, "ROCK", label);
-                    rockMeter(1218, 154, 30, 410, float(session->meter), ui, danger);
+                    text(1227, 298, "ROCK", label);
+                    rockMeter(1214, 322, 26, 214, float(session->meter), ui, danger);
                     if (session->noFail) {
-                        auto safe = marker(20, ink::acid, -4);
+                        auto safe = marker(18, ink::acid, -4);
                         safe.align = Align::Center;
-                        text(1232, 580, tr("no fail"), safe);
+                        text(1222, 546, tr("no fail"), safe);
                     } else if (danger && std::fmod(ui, .7) < .45) {
-                        auto warn = marker(22, ink::blood, -5);
+                        auto warn = marker(20, ink::blood, -5);
                         warn.align = Align::Center;
-                        text(1232, 580, tr("danger!"), warn);
+                        text(1218, 546, tr("danger!"), warn);
                     }
                     if (danger) // the room goes red as the crowd turns
                         rect(0, 0, W, H, {200, 20, 20, Uint8(10 + 14 * (.5f + .5f * std::sin(float(ui) * 14)))});
@@ -6377,14 +6509,17 @@ int main(int argc, char **argv) {
                 }
                 // Sits in the corner the vignette darkens most, so it needs to start
                 // brighter than ink::faint to stay readable through the grade.
-                text(46, 686,
-                     tr(settings.wiiGuitar || !settings.gamepad
-                            ? "Plus pause    strum with no frets for open notes    {} star power"
-                            : "Plus pause    any fret hits open notes    {} star power",
-                        // The patched MissionControl sends the guitar's own Minus as X.
-                        settings.wiiGuitar && settings.guitar.star == 3 ? std::string(tr("Minus"))
-                                                                        : bindingName(settings.controls().star)),
-                     body(16, ink::dim));
+                // The controls reminder is for the first bars only; after that it
+                // is one more line of text under the board.
+                if (const float show = std::clamp(float(runStart + 12 - time) / 1.5f, 0.0f, 1.0f); show > 0)
+                    text(46, 686,
+                         tr(settings.wiiGuitar || !settings.gamepad
+                                ? "Plus pause    strum with no frets for open notes    {} star power"
+                                : "Plus pause    any fret hits open notes    {} star power",
+                            // The patched MissionControl sends the guitar's own Minus as X.
+                            settings.wiiGuitar && settings.guitar.star == 3 ? std::string(tr("Minus"))
+                                                                            : bindingName(settings.controls().star)),
+                         body(16, alpha(ink::dim, show)));
                 if (screen == Screen::Countdown) {
                     // The frozen board stays visible so the player can see what is coming.
                     rect(0, 0, W, H, {5, 5, 8, 120});
@@ -6561,6 +6696,22 @@ int main(int argc, char **argv) {
                 }
             }
 
+            // A song or the setlists loading behind the screen. Short loads never
+            // show it; a long one says what the game is waiting for.
+            if (busy() && now() - busySince > .15) {
+                const float in = std::min(1.0f, float(now() - busySince - .15) * 5);
+                rect(0, 0, W, H, {0, 0, 0, Uint8(150 * in)});
+                rect(0, 318, W, 84, {8, 8, 12, Uint8(235 * in)});
+                rect(0, 318, W, 2, alpha(ink::acid, .8f * in));
+                rect(0, 400, W, 2, alpha(ink::acid, .8f * in));
+                auto label = stencil(40, ink::chrome, {150, 156, 172, 255});
+                label.align = Align::Center;
+                const std::string what = tr(tiersBuilding.valid() ? "BUILDING THE SETLISTS" : "LOADING");
+                text(640, 334, what, label);
+                // The dots count beside the label, so it stays put.
+                label.align = Align::Left;
+                text(640 + measure(what, Face::Stencil, 40) / 2 + 6, 334, std::string(size_t(ui * 3) % 4, '.'), label);
+            }
             // Quick fade whenever the screen changes.
             if (const float fade = decay(ui - screenChangedAt, .22); fade > 0)
                 rect(0, 0, W, H, {0, 0, 0, Uint8(210 * fade)});

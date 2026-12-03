@@ -57,7 +57,6 @@ class Audio {
     void fail(const std::string &message);
     // `prime` waits for the mixer to buffer the start, which song timing needs
     // and a preview does not.
-    void loadStreams(const Song &song, double leadIn, double startSeconds, bool prime);
     friend struct Engine;
 
   public:
@@ -68,10 +67,17 @@ class Audio {
     // Opens the output and starts mixing. Safe to call more than once; sound
     // effects work from here on, with or without a song loaded.
     void start();
-    void load(const Song &song);
+    // The same, split so the slow part can leave the main thread: prepare()
+    // opens and seeks the stems and touches no mixer state, so it runs on any
+    // thread; playPrepared() swaps them in for a preview, and load() and
+    // loadAt() take them in place of opening the stems themselves.
+    struct Prepared;
+    static std::shared_ptr<Prepared> prepare(std::vector<fs::path> stems, double songDuration, double startSeconds);
+    void playPrepared(std::shared_ptr<Prepared> prepared);
+    void load(const Song &song, std::shared_ptr<Prepared> ready = nullptr);
     // Practice: the song from `audioSeconds` in, after `lead` seconds of
     // silence. position() then runs from audioSeconds - lead.
-    void loadAt(const Song &song, double audioSeconds, double lead);
+    void loadAt(const Song &song, double audioSeconds, double lead, std::shared_ptr<Prepared> ready = nullptr);
     // Starts the loaded song again from `audioSeconds`, seeking the open
     // streams rather than reopening them, so a practice loop restarts at once.
     // Leaves it paused, like load().
@@ -79,12 +85,6 @@ class Audio {
     // Plays the song from `startSeconds` with no lead-in, for the song list's
     // preview. Nothing is judged against it, so it has no count-in.
     void preview(const Song &song, double startSeconds);
-    // The same, split so the slow part can leave the main thread: prepare()
-    // opens and seeks the stems and touches no mixer state, so it runs on any
-    // thread; playPrepared() swaps them in.
-    struct Prepared;
-    static std::shared_ptr<Prepared> prepare(std::vector<fs::path> stems, double songDuration, double startSeconds);
-    void playPrepared(std::shared_ptr<Prepared> prepared);
     void setSongGain(float gain) { songGain = gain; }
     // Both run 0 to 1.
     void setVolumes(float music, float sfx) { musicVolume = music, sfxVolume = sfx; }
@@ -107,5 +107,8 @@ class Audio {
     double duration() const { return totalDuration; }
     // Mixes the next block of song audio; used by the mixer thread.
     bool renderSong(float *out, size_t frames);
+
+  private:
+    void loadStreams(const Song &song, double leadIn, double startSeconds, bool prime, std::shared_ptr<Prepared> ready);
 };
 } // namespace fret
