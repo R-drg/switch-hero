@@ -181,6 +181,25 @@ int main(int argc, char **argv) {
             check(songDetails(s).source.empty(), "no icon, no source");
         }
         {
+            // song.ini's tags: a cover credits the artist as made famous by.
+            check(hasTag("cover", "cover") && hasTag("Live, COVER", "cover") && hasTag("live cover", "Cover") &&
+                      hasTag(" cover ,", "cover"),
+                  "tags are split by commas or spaces, in any case");
+            check(!hasTag("", "cover") && !hasTag("covers", "cover") && !hasTag("discover, live", "cover") &&
+                      !hasTag("cover", ""),
+                  "only a whole tag counts");
+            const fs::path dir = root / "cover-test";
+            fs::remove_all(dir);
+            fs::create_directories(dir);
+            std::ofstream(dir / "song.ogg") << "x";
+            std::ofstream(dir / "notes.chart") << "[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = B 120000\n}\n"
+                                                  "[ExpertSingle]\n{\n  0 = N 0 0\n}\n";
+            check(!loadSong(dir).cover, "no tags, not a cover");
+            std::ofstream(dir / "song.ini") << "[song]\nname = Song\nartist = The Band\ntags = live, Cover\n";
+            check(loadSong(dir).cover, "tags = cover marks a cover");
+            fs::remove_all(dir);
+        }
+        {
             // A solo pays a flat bonus per note hit when its last note is judged.
             Session solo(a, a.tracks[0]);
             solo.gamepadMode = true;

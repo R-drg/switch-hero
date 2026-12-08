@@ -849,6 +849,8 @@ Song loadSong(const fs::path &folder) {
     }
     finish(s, raw);
     audioFiles(s, files);
+    if (auto it = s.metadata.find("tags"); it != s.metadata.end())
+        s.cover = hasTag(it->second, "cover");
     // A video is decoration: a bad start time is ignored rather than turning
     // a playable song away.
     s.video = files.find("video.webm");
@@ -1021,6 +1023,17 @@ std::string sortKey(const std::string &text) {
 char jumpLetter(const std::string &key) {
     const char c = key.empty() ? '#' : key[0];
     return c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : '#';
+}
+bool hasTag(const std::string &tags, const std::string &tag) {
+    const std::string list = lower(tags), want = lower(tag);
+    size_t start = 0;
+    while (start < list.size()) {
+        const size_t end = std::min(list.find_first_of(", \t", start), list.size());
+        if (end > start && list.compare(start, end - start, want) == 0)
+            return true;
+        start = end + 1;
+    }
+    return false;
 }
 std::string releaseYear(const std::string &raw) {
     size_t run = 0;
