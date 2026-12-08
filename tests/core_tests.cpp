@@ -332,11 +332,23 @@ int main(int argc, char **argv) {
             auto odd = first;
             odd[0].name = "Tab\there", odd[0].artist = "", odd[0].error = "";
             odd[1].error = "Broken\nchart";
+            odd[2].album = "Record", odd[2].genre = "Classic Rock", odd[2].icon = "rb3dlc";
+            odd[2].year = 1987, odd[2].length = 245, odd[2].guitarDifficulty = 4;
+            odd[3].guitarDifficulty = SongBrief::NoGuitar, odd[3].genre = "Pop\tRock";
             saveLibraryCache(cache, odd);
             auto back = loadLibraryCache(cache);
             check(back.size() == odd.size() && back[0].name == "Tab here" && back[0].artist.empty() &&
-                      back[1].error == "Broken chart" && back[2] == odd[2] && back[0].signature == odd[0].signature,
+                      back[1].error == "Broken chart" && back[2] == odd[2] && back[0].signature == odd[0].signature &&
+                      back[3].guitarDifficulty == SongBrief::NoGuitar && back[3].genre == "Pop Rock" &&
+                      back[4].guitarDifficulty == odd[4].guitarDifficulty,
                   "the library cache round-trips");
+            {
+                // A cache an older version wrote is thrown away; the card is read again.
+                std::ofstream old(cache, std::ios::trunc);
+                old << "switch-hero library 1\n1f\t" << root.string() << "/chart\tTitle\tArtist\t\t1\n";
+            }
+            check(loadLibraryCache(cache).empty(), "a cache from an older version is ignored");
+            saveLibraryCache(cache, odd);
             {
                 std::ofstream damaged(cache, std::ios::app);
                 damaged << "not a valid line\n";
@@ -344,6 +356,32 @@ int main(int argc, char **argv) {
             check(loadLibraryCache(cache).empty() && loadLibraryCache(root / "missing.cache").empty(),
                   "a damaged or missing cache is ignored");
             fs::remove(cache);
+        }
+        {
+            // What the list searches and groups by comes from song.ini, or from
+            // the chart's header without one, and never from the notes.
+            const fs::path dir = root / "brief-test";
+            fs::remove_all(dir);
+            fs::create_directories(dir / "ini");
+            fs::create_directories(dir / "chart");
+            std::ofstream(dir / "ini" / "notes.mid") << "x";
+            std::ofstream(dir / "ini" / "song.ini")
+                << "[song]\nname = Song\nartist = Band\nalbum = Record\ngenre = Rock\nyear = 1987\nicon = rb3dlc\n"
+                   "song_length = 245900\ndiff_guitar = 4\n";
+            const auto ini = peekSong(dir / "ini");
+            check(ini.album == "Record" && ini.genre == "Rock" && ini.year == 1987 && ini.icon == "rb3dlc" &&
+                      ini.length == 245 && ini.guitarDifficulty == 4,
+                  "song.ini metadata for the list");
+            std::ofstream(dir / "ini" / "song.ini") << "[song]\nname = Song\nartist = Band\ndiff_guitar = -1\n";
+            check(peekSong(dir / "ini").guitarDifficulty == SongBrief::NoGuitar, "diff_guitar -1 means no guitar part");
+            std::ofstream(dir / "chart" / "notes.chart")
+                << "[Song]\n{\n  Name = \"Tune\"\n  Artist = \"Act\"\n  Album = \"LP\"\n  Year = \", 2003\"\n"
+                   "  Genre = \"Metal\"\n}\n[ExpertSingle]\n{\n}\n";
+            const auto chart = peekSong(dir / "chart");
+            check(chart.name == "Tune" && chart.album == "LP" && chart.year == 2003 && chart.genre == "Metal" &&
+                      chart.length == 0 && chart.guitarDifficulty == SongBrief::Unrated,
+                  "chart header metadata, and none made up");
+            fs::remove_all(dir);
         }
         Track t;
         t.instrument = "Guitar";

@@ -466,8 +466,12 @@ fine-tunes it in 5 ms steps. A positive audio offset judges notes later.
 
 Switch Hero reads songs from `sd:/switch/switch-hero/songs` (on desktop,
 `./songs` or `--songs FOLDER`). At startup a loading screen counts the songs as
-it finds them. The scan reads only each song's title and artist; the chart is
-parsed when you select the song, and any problems are reported then.
+it finds them. The scan reads only each song's `song.ini` (title, artist,
+album, genre, year, source, length and guitar difficulty); the chart is
+parsed when you select the song, and any problems are reported then. The list
+is kept in `library.cache` beside the settings, so later starts skip the scan
+and check the card in the background. An update that adds to what the cache
+keeps scans once more.
 
 ### Downloading charts
 

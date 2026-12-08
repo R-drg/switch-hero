@@ -1,5 +1,6 @@
 #include "song.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -861,6 +862,32 @@ Song loadSong(const fs::path &folder) {
     }
     return s;
 }
+namespace {
+// The whole number a song.ini value starts with ("180462", "-1"), or `fallback`
+// when it does not start with one.
+int leadingNumber(const std::string &text, int fallback) {
+    const std::string t = trim(text);
+    size_t i = t.size() && (t[0] == '-' || t[0] == '+') ? 1 : 0;
+    if (i >= t.size() || !std::isdigit(static_cast<unsigned char>(t[i])))
+        return fallback;
+    long long n = 0;
+    for (; i < t.size() && std::isdigit(static_cast<unsigned char>(t[i])) && n < 1000000000; ++i)
+        n = n * 10 + (t[i] - '0');
+    return int(t[0] == '-' ? -n : n);
+}
+// The first four-digit number in a year field ("1987", ", 1987", "1987-07-21"), or 0.
+int yearOf(const std::string &text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        size_t j = i;
+        while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j])))
+            ++j;
+        if (j - i == 4)
+            return std::stoi(text.substr(i, 4));
+        i = std::max(i, j);
+    }
+    return 0;
+}
+} // namespace
 SongBrief peekSong(const fs::path &folder) { return peekSong(FolderFiles::list(folder)); }
 SongBrief peekSong(const FolderFiles &files) {
     const fs::path &folder = files.folder;
@@ -885,6 +912,13 @@ SongBrief peekSong(const FolderFiles &files) {
     };
     brief.name = meta("name").empty() ? brief.name : meta("name");
     brief.artist = meta("artist");
+    brief.album = meta("album");
+    brief.genre = meta("genre");
+    brief.icon = meta("icon");
+    brief.year = yearOf(meta("year"));
+    brief.length = std::max(0, leadingNumber(meta("song_length"), 0) / 1000);
+    if (const int d = leadingNumber(meta("diff_guitar"), SongBrief::Unrated); d != SongBrief::Unrated)
+        brief.guitarDifficulty = d < 0 ? SongBrief::NoGuitar : std::min(d, 6);
     if (!midi && (meta("name").empty() || brief.artist.empty())) {
         // No usable ini: read just the chart's [Song] block, not its notes.
         std::ifstream f(chart);
@@ -905,6 +939,12 @@ SongBrief peekSong(const FolderFiles &files) {
                 brief.name = value;
             if (key == "artist" && brief.artist.empty())
                 brief.artist = value;
+            if (key == "album" && brief.album.empty())
+                brief.album = value;
+            if (key == "genre" && brief.genre.empty())
+                brief.genre = value;
+            if (key == "year" && !brief.year)
+                brief.year = yearOf(value); // charts often write it as ", 1987"
         }
     }
     return brief;

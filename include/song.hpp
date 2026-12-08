@@ -92,10 +92,18 @@ std::string prettySection(std::string raw);
 // none, chunks of eight measures ("Part 1", "Part 2", ...) so every song has some.
 std::vector<Section> practiceSections(const Song &song);
 Song loadSong(const fs::path &folder);
-// Title and artist only, without parsing the chart: song libraries can hold
-// hundreds of songs and the list needs nothing else to draw.
+// What the song list shows, searches and groups by, from song.ini (or the
+// chart's header) without parsing the chart: song libraries can hold hundreds
+// of songs and the list needs nothing else.
 struct SongBrief {
-    std::string name, artist, error;
+    std::string name, artist, album, genre, error;
+    std::string icon; // the source id ("rb3", "gh2"), as song.ini's icon names it
+    int year = 0;     // 0 when not given
+    int length = 0;   // seconds, from song_length; 0 when not given
+    // The guitar part's difficulty, song.ini's diff_guitar: 0 to 6, NoGuitar
+    // when it says the song has no guitar part, Unrated when it does not say.
+    int guitarDifficulty = Unrated;
+    static constexpr int NoGuitar = -1, Unrated = -2;
 };
 // The regular files directly inside a folder, from one directory listing.
 // Listing a folder on the console's SD card costs milliseconds, and a song
