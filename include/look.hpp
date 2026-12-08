@@ -4,6 +4,7 @@
 // gems ray-marched at start-up, and pre-rasterised TTF fonts. Everything draws
 // in 1280x720 logical units.
 #include "song.hpp"
+#include "timeline.hpp"
 #include <SDL.h>
 #include <array>
 #include <string>
@@ -128,6 +129,11 @@ void fretButton(float x, float y, size_t lane, const std::string &label);
 void ledMeter(float x, float y, float w, float h, int segments, float fill, bool active, double time);
 // Rock meter: a vertical red/amber/green gauge with a chrome needle.
 void rockMeter(float x, float y, float w, float h, float value, double time, bool danger);
+// Song progress: a horizontal gauge lit up to `time` with a chrome needle,
+// marked with the part's star power phrases (blue), solos (gold), Big Rock
+// Ending (red) and breaks (violet). With `sections`, each section start is
+// notched and the one being played is underlined.
+void songProgress(float x, float y, float w, float h, const Timeline &timeline, double time, bool sections);
 
 // Highway pieces.
 enum GemStyle { GemNormal, GemHopo, GemStar, GemStarHopo, GemStyles };

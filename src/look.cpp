@@ -1696,6 +1696,52 @@ void rockMeter(float x, float y, float w, float h, float value, double time, boo
     quad({x + w + 11, ny - 9}, {x + w - 1, ny}, {x + w + 11, ny + 9}, {x + w + 15, ny}, ink::chrome);
     rect(x, ny - 1.5f, w, 3, alpha(ink::chrome, .9f));
 }
+void songProgress(float x, float y, float w, float h, const Timeline &tl, double time, bool sections) {
+    rect(x - 6, y - 6, w + 12, h + 12, {6, 6, 8, 230});
+    rect(x - 6, y - 6, w + 12, 1, {120, 122, 134, 160});
+    const double length = std::max(tl.length, 1.0);
+    auto at = [&](double t) { return x + w * float(std::clamp(t / length, 0.0, 1.0)); };
+    const float now = at(time);
+    // The bar fills with steel as the song plays. What is still to come keeps
+    // its full colour, so the next solo or star phrase stands out; what has
+    // been played is washed into the steel.
+    const SDL_Color steel{150, 154, 168, 255};
+    auto span = [&](double from, double to, SDL_Color c, SDL_Color ahead) {
+        const float a = at(from), b = std::max(at(to), std::min(a + 2, x + w)); // never thinner than 2 px
+        if (now > a)
+            rect(a, y, std::min(b, now) - a, h, c);
+        if (b > now)
+            rect(std::max(a, now), y, b - std::max(a, now), h, ahead);
+    };
+    auto marks = [&](double from, double to, SDL_Color c) { span(from, to, mix(c, steel, .5f), c); };
+    span(0, length, steel, {30, 32, 40, 255});
+    for (const auto &b : tl.breaks)
+        marks(b.start, b.end, {150, 112, 226, 255});
+    for (const auto &s : tl.solos)
+        marks(s.start, s.end, {255, 190, 50, 255});
+    if (tl.bre.end > tl.bre.start)
+        marks(tl.bre.start, tl.bre.end, ink::blood);
+    for (const auto &p : tl.overdrive)
+        marks(p.start, p.end, ink::power);
+    rect(x, y, now - x, h * .35f, {255, 255, 255, 50});
+    if (sections) {
+        // Notches cut where each section starts, like the rules on a plate.
+        for (const auto &s : tl.sections)
+            if (s.time > 0 && s.time < length) {
+                const float sx = at(s.time);
+                rect(sx, y - 3, 1, h + 3, {0, 0, 0, 200});
+                rect(sx + 1, y - 3, 1, h + 3, {220, 222, 232, 110});
+            }
+        if (const int k = tl.sectionAt(time); k >= 0) {
+            const auto i = size_t(k);
+            const float a = at(tl.sections[i].time);
+            const float b = i + 1 < tl.sections.size() ? at(tl.sections[i + 1].time) : x + w;
+            rect(a, y + h + 2, b - a, 2, alpha(ink::acid, .9f));
+        }
+    }
+    glow(now, y + h / 2, 26, 26, alpha(ink::blood, .9f));
+    rect(now - 1, y - 4, 2, h + 8, ink::chrome);
+}
 // ---------------------------------------------------------------- highway
 void prepareGems() {
     auto &gems = paletteSet().gems;
