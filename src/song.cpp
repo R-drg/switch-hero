@@ -164,6 +164,7 @@ struct RawTrack {
     std::vector<Phrase> phrases;
     std::vector<Phrase> solos;
     Tick soloOpen = -1; // a .chart "solo" event still waiting for its "soloend"
+    Phrase bre{-1, -1};
 };
 static std::string key(const std::string &i, int d) { return i + ":" + std::to_string(d); }
 static RawTrack &rawTrack(std::map<std::string, RawTrack> &ts, const std::string &i, int d) {
@@ -458,6 +459,7 @@ static void parseMidi(Song &s, std::map<std::string, RawTrack> &tracks) {
         throw std::runtime_error("Too many MIDI tracks");
     s.resolution = int(division);
     r.bytes(length - 6);
+    Tick coda = -1; // Rock Band's [coda]: where the Big Rock Ending starts
     for (unsigned ti = 0; ti < count; ++ti) {
         if (r.bytes(4) != "MTrk")
             throw std::runtime_error("Missing MIDI track");
@@ -559,6 +561,8 @@ static void parseMidi(Song &s, std::map<std::string, RawTrack> &tracks) {
                 const std::string l = lower(t);
                 if (l.rfind("section ", 0) == 0 || l.rfind("section_", 0) == 0 || l.rfind("prc_", 0) == 0)
                     s.sections.push_back({at, 0, prettySection(t)});
+                if (l == "coda" && coda < 0)
+                    coda = at;
             }
         if (name == "PART VOCALS") {
             // Lyrics are lyric (or plain text) events; "[...]" are stage
@@ -606,6 +610,11 @@ static void parseMidi(Song &s, std::map<std::string, RawTrack> &tracks) {
                     out.solos.push_back({x.start, x.end});
                 if (x.pitch >= 120)
                     warn(s, "Trill/tremolo/BRE special scoring is not implemented; notes play normally");
+                if (x.pitch >= 120 && x.pitch <= 124) {
+                    // The Big Rock Ending's freestyle lanes, all over the same stretch.
+                    out.bre.start = out.bre.start < 0 ? x.start : std::min(out.bre.start, x.start);
+                    out.bre.end = std::max(out.bre.end, x.end);
+                }
             }
             std::map<int, Tick> starts;
             for (auto x : sx)
@@ -624,6 +633,10 @@ static void parseMidi(Song &s, std::map<std::string, RawTrack> &tracks) {
                 throw std::runtime_error("Unclosed MIDI SysEx phrase");
         }
     }
+    // The EVENTS track can come after the parts it applies to.
+    for (auto &[_, t] : tracks)
+        if (coda >= 0 && t.bre.start >= 0 && coda < t.bre.end)
+            t.bre.start = coda;
 }
 double Song::seconds(Tick tick) const {
     auto it = std::upper_bound(tempos.begin(), tempos.end(), tick,
@@ -693,6 +706,8 @@ static void finish(Song &s, std::map<std::string, RawTrack> &raw) {
         std::sort(tr.phrases.begin(), tr.phrases.end(), [](auto a, auto b) { return a.start < b.start; });
         tr.solos = rt.solos;
         std::sort(tr.solos.begin(), tr.solos.end(), [](auto a, auto b) { return a.start < b.start; });
+        if (rt.bre.start >= 0)
+            tr.bre = rt.bre;
         std::map<Tick, Note> groups;
         if (rt.notes.size() > 1000000)
             throw std::runtime_error("Track exceeds one million notes");
