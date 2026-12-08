@@ -96,6 +96,9 @@ std::vector<Section> practiceSections(const Song &song);
 struct SongDetails {
     std::string album, year, genre, charter;
     std::string length; // "m:ss": song.ini's song_length, else where the chart ends
+    // The game or pack the song comes from, named by song.ini's `icon` id
+    // ("rb3dlc" is "Rock Band 3 DLC"). Empty for an id the list doesn't know.
+    std::string source;
 };
 SongDetails songDetails(const Song &song);
 // The year in a year field: its first four digits in a row, so "1985",

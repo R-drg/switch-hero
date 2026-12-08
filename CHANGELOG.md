@@ -8,6 +8,8 @@
   larger, with the album, year, genre, length and charter beside it, the way
   Rock Band 3 lists them. **CD**, the cover tucked behind a burned CD, stays
   the default. A song with no cover art gets a hand-labelled paper sleeve.
+- Cover mode also names the song's source from `song.ini`'s `icon`, as
+  Clone Hero and YARG use it: `icon = rb3dlc` shows "Rock Band 3 DLC".
 - The length on the song list is the song's own (`song_length` in
   `song.ini`) when it gives one, rather than where the chart's last note ends.
 

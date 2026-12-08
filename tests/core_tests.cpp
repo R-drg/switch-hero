@@ -2,6 +2,7 @@
 #include "lang.hpp"
 #include "library.hpp"
 #include "scores.hpp"
+#include "sources.hpp"
 #include <algorithm>
 #include <fstream>
 #include <cmath>
@@ -166,6 +167,18 @@ int main(int argc, char **argv) {
                   "missing details are left out");
             d.year = "2001";
             check(detailLine(d) == "2001", "a year on its own");
+            // song.ini's icon names the song's source.
+            check(sourceName("rb3dlc") == "Rock Band 3 DLC" && sourceName("RB3DLC") == "Rock Band 3 DLC" &&
+                      sourceName("GhWt") == "Guitar Hero: World Tour" && sourceName("my-own-icon").empty() &&
+                      sourceName("").empty(),
+                  "source names, any case; unknown ids have none");
+            s.metadata = {{"icon", "RB1DLC"}};
+            check(songDetails(s).source == "Rock Band 1 DLC" && detailRows(songDetails(s)).back().second == "Rock Band 1 DLC",
+                  "the source is the last detail row");
+            s.metadata = {{"icon", "someones-pack"}};
+            check(songDetails(s).source.empty(), "an unknown icon shows no source");
+            s.metadata.clear();
+            check(songDetails(s).source.empty(), "no icon, no source");
         }
         {
             // A solo pays a flat bonus per note hit when its last note is judged.

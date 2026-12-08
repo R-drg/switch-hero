@@ -295,9 +295,10 @@ and the ones the chart doesn't have are greyed out and skipped. The song list
 shows each part's charted difficulties as E/M/H/X badges. Beside them, the
 highlighted song's cover is tucked behind a burned CD, with its album, year
 and genre under the badges; Options -> Customize -> **Song list art** shows the
-cover on its own instead, larger, with the album, year, genre, length and
-charter beside it (see [Customization](#customization)). The game remembers
-the last part and difficulty you played and opens the next song on them.
+cover on its own instead, larger, with the album, year, genre, length,
+charter and source beside it (see [Customization](#customization)). The game
+remembers the last part and difficulty you played and opens the next song on
+them.
 
 **Pause** (Plus) offers resume, restart, change difficulty and quit to the song
 list. B, Minus or Plus resumes, so backing out of a pause never throws the song
@@ -419,12 +420,16 @@ art**.
 - **Song list art (CD by default):** **CD** tucks the highlighted song's cover
   behind a burned CD and puts its album, year and genre on one line under the
   part badges. **Cover** shows the cover on its own, larger, with the song's
-  details beside it in rows: album, year, genre, length and charter, each
-  when `song.ini` (or the `.chart`) gives it. The year is the first four digits
-  of `year`, the length is `song_length` (or where the chart ends), and an
-  older `frets` key stands in for `charter`. A song without cover art gets a
-  sheet of ruled paper with its title and artist written on in marker. The
-  details appear when the song's chart has loaded, with its cover.
+  details beside it in rows: album, year, genre, length, charter and source,
+  each when `song.ini` (or the `.chart`) gives it. The year is the first four
+  digits of `year`, the length is `song_length` (or where the chart ends), and
+  an older `frets` key stands in for `charter`. The source is the game or pack
+  that `song.ini`'s `icon` names, as Clone Hero and YARG use it: `icon = rb3dlc`
+  shows **Rock Band 3 DLC**. Only the name is shown (the game ships no source
+  logos), and an id the game doesn't know is left out rather than shown raw.
+  A song without cover art gets a sheet of ruled paper with its title and
+  artist written on in marker. The details appear when the song's chart has
+  loaded, with its cover.
 
 - **Highways (13):** Grip tape, Rosewood, Synthwave, Pastel dream, Hellfire,
   Diamond plate, Carbon fiber, Thunderstorm, Toxic waste, Zebra,
@@ -599,6 +604,7 @@ checks its audio.
 | Feature | Status |
 |---|---|
 | `notes.chart`, `song.ini` | Implemented; UTF-8 BOM and UTF-16 BOM supported |
+| `song.ini` `icon` | Its source's name in the song details (Cover mode); unknown ids and source logos aren't shown |
 | `notes.mid` | PPQN format 0/1, running status, tempo map, note-on/off |
 | Five-fret Guitar/Bass/Rhythm/Co-op/Keys | Implemented, Easy through Expert when charted |
 | Tempo changes, offsets | Implemented; `song.ini delay` takes precedence over `.chart Offset` |
@@ -764,7 +770,7 @@ First hardware check:
 - **core**: tempo changes, chart/MIDI equivalence, offset precedence, note
   modifiers, SysEx boundaries, malformed input, stem selection, hit rules,
   extended sustains, star power, the rock meter and the song list's track
-  details (year, length, charter). Its fixtures are generated
+  details (year, length, charter, source). Its fixtures are generated
   by `tests/make_fixtures.py`, which needs ffmpeg built with libvorbis.
 - **audio**: WAV, OGG, Opus, MP3 and FLAC decoding, plus playback, pause and restart.
 - **timing**: the song clock against a stepped audio clock (speed, settling,
