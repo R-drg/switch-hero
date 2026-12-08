@@ -6865,6 +6865,33 @@ int main(int argc, char **argv) {
                 }
                 if (o == "duel" && session && frames > 0)
                     session->meter = .7;
+                if (frames == 0 && o == "play" && (screen == Screen::Main || screen == Screen::Language)) {
+                    // Single player from a moment into a song, for HUD screenshots:
+                    // SWITCH_HERO_OPEN=play SWITCH_HERO_SONG=part of a title SWITCH_HERO_AT=seconds
+                    // SWITCH_HERO_PART=Guitar|Bass|Keys..., SWITCH_HERO_HOLD=1 (the song stays at that moment).
+                    const std::string want = std::getenv("SWITCH_HERO_SONG") ? std::getenv("SWITCH_HERO_SONG") : "";
+                    bool found = false;
+                    for (const auto &e : entries)
+                        if (e.error.empty() && e.name.find(want) != std::string::npos) {
+                            song = std::make_unique<Song>(loadSong(e.folder));
+                            found = true;
+                            break;
+                        }
+                    if (found) {
+                        const std::string part = std::getenv("SWITCH_HERO_PART") ? std::getenv("SWITCH_HERO_PART") : "Guitar";
+                        trackIndex = size_t(std::max(0, findTrack(*song, part, nearestDifficulty(*song, part, 3))));
+                        start();
+                        const double at = std::getenv("SWITCH_HERO_AT") ? std::atof(std::getenv("SWITCH_HERO_AT")) : 0;
+                        if (at > 0 && session) {
+                            audio.rewind(at + song->offset, 0);
+                            session->startAt(at);
+                            audio.pause(std::getenv("SWITCH_HERO_HOLD") != nullptr);
+                            restartClock();
+                        }
+                    }
+                }
+                if (o == "play" && session && frames > 0)
+                    session->meter = std::max(session->meter, .6);
                 if (frames == 0 && o == "menu")
                     screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
                 else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
