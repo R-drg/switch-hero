@@ -11,9 +11,12 @@
 namespace fret {
 struct LibraryEntry {
     fs::path folder;
-    std::string name, artist, error;
+    std::string name, artist, album, genre, error;
+    // What the list groups by; see SongBrief.
+    std::string icon;
+    int year = 0, length = 0, guitarDifficulty = SongBrief::Unrated;
     // The folder's file names when it was read. A song whose files are
-    // unchanged reuses its title and artist rather than opening song.ini again.
+    // unchanged reuses what was read rather than opening song.ini again.
     uint64_t signature = 0;
     // Whether the folder ships its own background video (video.webm).
     bool video = false;

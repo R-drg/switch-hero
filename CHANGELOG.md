@@ -13,6 +13,11 @@
   are new or changed.
 - The "building the setlists" notice counts the charts read so far.
 
+### Song list
+- The song list cache keeps each song's album, genre, year, source, length and
+  guitar difficulty from song.ini, still without opening the chart. The first
+  start after updating scans the card once to fill them in.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the

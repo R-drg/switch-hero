@@ -7,8 +7,10 @@
 
 namespace fret {
 bool operator==(const LibraryEntry &a, const LibraryEntry &b) {
-    return a.folder == b.folder && a.name == b.name && a.artist == b.artist && a.error == b.error &&
-           a.signature == b.signature && a.video == b.video;
+    return a.folder == b.folder && a.name == b.name && a.artist == b.artist && a.album == b.album &&
+           a.genre == b.genre && a.icon == b.icon && a.year == b.year && a.length == b.length &&
+           a.guitarDifficulty == b.guitarDifficulty && a.error == b.error && a.signature == b.signature &&
+           a.video == b.video;
 }
 
 uint64_t folderSignature(const FolderFiles &files) {
@@ -42,7 +44,9 @@ std::vector<LibraryEntry> scanLibrary(const fs::path &root, const std::vector<Li
             e = *hit->second;
         else {
             auto brief = peekSong(files);
-            e.name = std::move(brief.name), e.artist = std::move(brief.artist), e.error = std::move(brief.error);
+            e.name = std::move(brief.name), e.artist = std::move(brief.artist), e.album = std::move(brief.album);
+            e.genre = std::move(brief.genre), e.icon = std::move(brief.icon), e.error = std::move(brief.error);
+            e.year = brief.year, e.length = brief.length, e.guitarDifficulty = brief.guitarDifficulty;
         }
         e.video = !files.find("video.webm").empty();
         out.push_back(std::move(e));
@@ -53,7 +57,9 @@ std::vector<LibraryEntry> scanLibrary(const fs::path &root, const std::vector<Li
 }
 
 namespace {
-constexpr const char *magic = "switch-hero library 1";
+// Bumped whenever the fields change: a cache from another version is thrown
+// away and the card read again, so every song gains the new fields.
+constexpr const char *magic = "switch-hero library 2";
 // One entry per line, fields split by tabs: tabs and line breaks inside a
 // field would break that, so they become spaces (titles never need them).
 std::string field(std::string s) {
@@ -75,17 +81,18 @@ std::vector<LibraryEntry> loadLibraryCache(const fs::path &file) {
             parts.push_back(p);
         if (line.size() && line.back() == '\t')
             parts.push_back({}); // an empty last field
-        // Five fields is a cache from before the video flag; the card check fills it in.
-        if ((parts.size() != 5 && parts.size() != 6) || parts[1].empty())
+        if (parts.size() != 12 || parts[1].empty())
             return {}; // damaged: rescan rather than trust any of it
         LibraryEntry e;
         try {
             e.signature = std::stoull(parts[0], nullptr, 16);
+            e.year = std::stoi(parts[6]), e.length = std::stoi(parts[7]), e.guitarDifficulty = std::stoi(parts[8]);
         } catch (const std::exception &) {
             return {};
         }
-        e.folder = parts[1], e.name = parts[2], e.artist = parts[3], e.error = parts[4];
-        e.video = parts.size() == 6 && parts[5] == "1";
+        e.folder = parts[1], e.name = parts[2], e.artist = parts[3], e.album = parts[4], e.genre = parts[5];
+        e.icon = parts[9], e.error = parts[10];
+        e.video = parts[11] == "1";
         out.push_back(std::move(e));
     }
     return out;
@@ -105,7 +112,9 @@ void saveLibraryCache(const fs::path &file, const std::vector<LibraryEntry> &ent
             std::ostringstream sig;
             sig << std::hex << e.signature;
             out << sig.str() << '\t' << field(e.folder.string()) << '\t' << field(e.name) << '\t' << field(e.artist)
-                << '\t' << field(e.error) << '\t' << (e.video ? '1' : '0') << '\n';
+                << '\t' << field(e.album) << '\t' << field(e.genre) << '\t' << e.year << '\t' << e.length << '\t'
+                << e.guitarDifficulty << '\t' << field(e.icon) << '\t' << field(e.error) << '\t'
+                << (e.video ? '1' : '0') << '\n';
         }
         if (!out)
             throw std::runtime_error("Cannot save the song list: " + file.string());
