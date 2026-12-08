@@ -399,6 +399,8 @@ const std::tuple<const char *, const char *, const char *> translationTable[] = 
     {"length", "duração", "duración"},
     {"charter", "charter", "charter"},
     {"source", "origem", "origen"},
+    {"as made famous by", "sucesso de", "popularizada por"},
+    {"as made famous by {}", "sucesso de {}", "popularizada por {}"},
     {"Minus", "Menos", "Menos"},
     {"Open notes", "Notas abertas", "Notas abiertas"},
     {"Press the button for star power. Plus cancels.", "Aperte o botão para o star power. Mais cancela.", "Pulsa el botón para el poder estrella. Más cancela."},

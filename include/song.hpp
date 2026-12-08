@@ -79,12 +79,18 @@ struct Song {
     // seconds. Positive skips into the video; negative holds it back.
     fs::path video;
     double videoStart = 0;
+    // song.ini's tags mark this recording as a cover, not the original
+    // ("tags = cover"); the artist is then credited as made famous by.
+    bool cover = false;
     std::vector<std::string> warnings;
     double seconds(Tick tick) const;
     double tickAt(double seconds) const;
 };
 std::string lower(std::string s);
 std::string trim(std::string s);
+// Whether song.ini's tags, a list split by commas or spaces in any case,
+// hold `tag`: "Live, COVER" holds "cover".
+bool hasTag(const std::string &tags, const std::string &tag);
 // A chart's section label as a player reads it: "section verse_1a" and Rock
 // Band's "prc_verse_1a" both become "Verse 1a".
 std::string prettySection(std::string raw);

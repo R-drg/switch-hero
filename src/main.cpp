@@ -673,6 +673,11 @@ std::string plainTitle(const std::string &s) {
     }
     return result;
 }
+// The artist as a cover credits them, the way Clone Hero and YARG do:
+// "as made famous by The Band". Anything else is the plain artist.
+std::string artistCredit(const Song &song) {
+    return song.cover ? tr("as made famous by {}", song.artist) : song.artist;
+}
 double now() { return double(SDL_GetPerformanceCounter()) / SDL_GetPerformanceFrequency(); }
 #ifdef __SWITCH__
 // The system keyboard. Blocks until the player closes it; false on cancel.
@@ -4691,7 +4696,7 @@ int main(int argc, char **argv) {
                     text(300, 540, plainTitle(song->name), name);
                     auto by = body(19, ink::dim);
                     by.align = Align::Center, by.maxWidth = 460;
-                    text(300, 584, song->artist, by);
+                    text(300, 584, artistCredit(*song), by);
                 }
                 plate(600, 150, 620, 480);
                 // One row per choice: the selected one is a strip of tape with the
@@ -5177,15 +5182,20 @@ int main(int argc, char **argv) {
                         text(tx, 122, plainTitle(entries[selected].name), title);
                         auto artist = body(18, ink::white);
                         artist.maxWidth = tw;
-                        text(tx, 162, entries[selected].artist, artist);
+                        // A cover credits its artist on a small line above them.
+                        const bool covered = song && song->cover;
+                        const float ay = covered ? 174 : 162;
+                        if (covered)
+                            text(tx, 157, tr("as made famous by"), body(13, ink::dim));
+                        text(tx, ay, entries[selected].artist, artist);
                         if (song) {
-                            rect(tx, 194, tw - 30, 1, {0, 0, 0, 150});
-                            rect(tx, 195, tw - 30, 1, {176, 180, 192, 42});
+                            rect(tx, ay + 32, tw - 30, 1, {0, 0, 0, 150});
+                            rect(tx, ay + 33, tw - 30, 1, {176, 180, 192, 42});
                             const auto rows = detailRows(details);
                             float labelWidth = 0;
                             for (const auto &row : rows)
                                 labelWidth = std::max(labelWidth, measure(tr(row.first), Face::Body, 13));
-                            float ry = 206;
+                            float ry = ay + 44;
                             for (const auto &row : rows) {
                                 text(tx, ry + 3, tr(row.first), body(13, ink::dim));
                                 auto value = body(16, {206, 208, 218, 255});
@@ -5204,7 +5214,16 @@ int main(int argc, char **argv) {
                         text(985, 158, plainTitle(entries[selected].name), disc);
                         auto sub = marker(20, {70, 60, 80, 255}, -8);
                         sub.align = Align::Center, sub.maxWidth = 200;
-                        text(985, 196, entries[selected].artist, sub);
+                        if (song && song->cover) {
+                            // A cover's credit runs on around the hole: "as made
+                            // famous by" under the title, the artist below the hub.
+                            auto famous = marker(16, {70, 60, 80, 255}, -8);
+                            famous.align = Align::Center, famous.maxWidth = 200;
+                            text(985, 198, tr("as made famous by"), famous);
+                            sub.maxWidth = 230;
+                            text(1022, 316, entries[selected].artist, sub);
+                        } else
+                            text(985, 196, entries[selected].artist, sub);
                         if (song) {
                             // No room for rows beside the disc: the album, year and
                             // genre go on one line under the chart, which has the length.
@@ -6080,7 +6099,7 @@ int main(int argc, char **argv) {
                         s.align = Align::Center, s.maxWidth = 380;
                         text(250, 24, plainTitle(song->name), s);
                     }
-                    text(500, 30, song->artist, body(17, ink::dim));
+                    text(500, 30, artistCredit(*song), body(17, ink::dim));
                     {
                         auto t = body(21, ink::dim);
                         t.align = Align::Right;
@@ -6389,9 +6408,15 @@ int main(int argc, char **argv) {
                 {
                     auto by = body(15, ink::dim);
                     by.maxWidth = 380;
-                    text(46, 82, song->artist + "  /  " + tr(session->track->instrument) + " " +
-                                     tr(difficultyName(session->track->difficulty)),
-                         by);
+                    const std::string line = artistCredit(*song) + "  /  " + tr(session->track->instrument) + " " +
+                                             tr(difficultyName(session->track->difficulty));
+                    if (song->cover) {
+                        // The credit lengthens the line: it runs a little wider,
+                        // then smaller, before it is cut short.
+                        by.maxWidth = 420;
+                        by.size = std::max(12.0f, fitSize(line, by, by.maxWidth));
+                    }
+                    text(46, 82, line, by);
                 }
                 // Not in a duel: the tug of war and the rival's call-outs use that space.
                 if (settings.lyrics && !song->lyrics.empty() && !duelState) {
@@ -6807,8 +6832,8 @@ int main(int argc, char **argv) {
 #ifndef __SWITCH__
             // Desktop screenshots of the career screens for development:
             // SWITCH_HERO_OPEN=career|shop|setup [--screenshot FILE.bmp]
-            // SWITCH_HERO_OPEN=library [SWITCH_HERO_SONG=part of a title] for the song list,
-            // SWITCH_HERO_OPEN=customize for Options > Customize on its last row.
+            // SWITCH_HERO_OPEN=library|play [SWITCH_HERO_SONG=part of a title] for the song list,
+            // or that song playing on Guitar; SWITCH_HERO_OPEN=customize for Options > Customize.
             if (const char *open = std::getenv("SWITCH_HERO_OPEN"); open && !smoke) {
                 static int frames = 0;
                 const std::string o = open;
@@ -6933,7 +6958,7 @@ int main(int argc, char **argv) {
                     screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
                 else if (frames == 0 && o == "customize")
                     screen = Screen::Settings, optionsPage = CustomizePage, settingRow = 99; // the last row
-                else if (frames == 0 && o == "library") {
+                else if (frames == 0 && (o == "library" || o == "play")) {
                     // The song list on the first song with SWITCH_HERO_SONG in its title.
                     screen = Screen::Library;
                     if (const char *want = std::getenv("SWITCH_HERO_SONG"))
@@ -6943,6 +6968,13 @@ int main(int argc, char **argv) {
                                 selectEntry();
                                 break;
                             }
+                    if (o == "play") {
+                        loadSelected();
+                        if (song) {
+                            trackIndex = size_t(std::max(0, findTrack(*song, "Guitar", nearestDifficulty(*song, "Guitar", 3))));
+                            start();
+                        }
+                    }
                 } else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
                     if (o == "setup") {
                         careerSetup = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 2, careerBand = career::bandName(careerSeed);
