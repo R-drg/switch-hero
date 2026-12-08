@@ -1,4 +1,5 @@
 #include "song.hpp"
+#include "sources.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -1063,12 +1064,14 @@ SongDetails songDetails(const Song &song) {
     }
     const int s = int(std::max(0.0, seconds));
     d.length = std::to_string(s / 60) + (s % 60 < 10 ? ":0" : ":") + std::to_string(s % 60);
+    d.source = sourceName(meta("icon"));
     return d;
 }
 std::vector<std::pair<const char *, std::string>> detailRows(const SongDetails &details) {
     std::vector<std::pair<const char *, std::string>> rows;
     for (auto [label, value] : {std::pair{"album", &details.album}, {"year", &details.year}, {"genre", &details.genre},
-                                {"length", &details.length}, {"charter", &details.charter}})
+                                {"length", &details.length}, {"charter", &details.charter},
+                                {"source", &details.source}})
         if (!value->empty())
             rows.push_back({label, *value});
     return rows;
