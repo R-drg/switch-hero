@@ -1,9 +1,11 @@
 #include "library.hpp"
+#include "sources.hpp"
 #include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 
 namespace fret {
@@ -226,5 +228,178 @@ std::vector<size_t> searchLibrary(const std::vector<LibraryEntry> &entries, cons
         out.push_back(i);
     }
     return out;
+}
+
+ListOrder nextListOrder(ListOrder order) {
+    static constexpr ListOrder cycle[] = {ListOrder::Title,  ListOrder::Artist, ListOrder::Year,       ListOrder::Genre,
+                                          ListOrder::Source, ListOrder::Length, ListOrder::Difficulty, ListOrder::Stars};
+    const auto at = std::find(std::begin(cycle), std::end(cycle), order);
+    return at == std::end(cycle) || at + 1 == std::end(cycle) ? cycle[0] : at[1];
+}
+
+namespace {
+// How a title or name files for sorting and grouping: tags, case, a leading
+// "the", accents and punctuation all left out, so "The Who" files under W and
+// "(Don't Fear) The Reaper" under D.
+std::string fileKey(const std::string &text) { return searchFold(sortKey(text)); }
+// A name as a header shows it: without colour tags or the space around it.
+std::string plain(const std::string &text) {
+    std::string out;
+    bool tag = false;
+    for (char c : text) {
+        if (c == '<')
+            tag = true;
+        else if (c == '>')
+            tag = false;
+        else if (!tag)
+            out += c;
+    }
+    return trim(out);
+}
+// A group named after the song's own text (an artist, genre or source),
+// ranked after `named` and keyed by how the name files; empty names go last
+// under `unknown`.
+ListGroup named(const std::string &name, const char *unknown) {
+    ListGroup g;
+    g.key = fileKey(name);
+    if (g.key.empty())
+        g.rank = 1, g.label = unknown;
+    else
+        g.label = "{}", g.arg = plain(name);
+    return g;
+}
+} // namespace
+
+ListGroup listGroup(const LibraryEntry &e, ListOrder order, int stars) {
+    ListGroup g;
+    switch (order) {
+    case ListOrder::Title: {
+        // Letters, with titles that start with a digit or symbol first.
+        const char letter = jumpLetter(fileKey(e.name));
+        g.rank = letter == '#' ? 0 : 1, g.key = std::string(1, letter), g.label = "{}", g.arg = g.key;
+        break;
+    }
+    case ListOrder::Artist: {
+        g = named(e.artist, "Unknown artist");
+        const char letter = jumpLetter(g.key);
+        g.letter = g.rank ? '?' : letter;
+        g.rank = g.rank ? 2 : letter == '#' ? 0 : 1;
+        break;
+    }
+    case ListOrder::Stars:
+        // Most stars first, songs never played last.
+        if (stars < 0)
+            g.rank = 6, g.label = "Not played";
+        else
+            g.rank = 5 - std::min(stars, 5), g.label = stars == 1 ? "1 star" : "{} stars", g.arg = std::to_string(stars);
+        break;
+    case ListOrder::Year:
+        if (e.year <= 0)
+            g.rank = 1, g.label = "Unknown year";
+        else
+            g.arg = std::to_string(e.year / 10 * 10), g.key = g.arg, g.label = "{}s";
+        break;
+    case ListOrder::Genre:
+        g = named(e.genre, "Unknown genre");
+        break;
+    case ListOrder::Source: {
+        // Ids with a known name group by it ("rb3dlc" and "rb3_dlc" are one
+        // source); others by the id as written.
+        const std::string name = sourceName(trim(e.icon));
+        g = named(name.empty() ? e.icon : name, "Unknown source");
+        break;
+    }
+    case ListOrder::Length:
+        g.rank = e.length <= 0 ? 3 : e.length < 180 ? 0 : e.length <= 300 ? 1 : 2;
+        g.label = g.rank == 0   ? "Under 3 minutes"
+                  : g.rank == 1 ? "3-5 minutes"
+                  : g.rank == 2 ? "Over 5 minutes"
+                                : "Unknown length";
+        break;
+    case ListOrder::Difficulty:
+        if (e.guitarDifficulty >= 0)
+            g.rank = std::min(e.guitarDifficulty, 6), g.label = "Difficulty {} of 6", g.arg = std::to_string(g.rank);
+        else if (e.guitarDifficulty == SongBrief::NoGuitar)
+            g.rank = 7, g.label = "No guitar part";
+        else
+            g.rank = 8, g.label = "Not rated";
+        break;
+    }
+    return g;
+}
+
+std::vector<size_t> sortLibrary(const std::vector<LibraryEntry> &entries, ListOrder order,
+                                const std::vector<int> &stars) {
+    // Every key is worked out once, not in each of the n log n comparisons.
+    struct Keyed {
+        int rank, within;
+        std::string group, title;
+        size_t index;
+    };
+    std::vector<Keyed> keyed;
+    keyed.reserve(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto &e = entries[i];
+        auto g = listGroup(e, order, i < stars.size() ? stars[i] : -1);
+        const int within = order == ListOrder::Year ? e.year : order == ListOrder::Length ? e.length : 0;
+        keyed.push_back({g.rank, within, std::move(g.key), fileKey(e.name), i});
+    }
+    std::sort(keyed.begin(), keyed.end(), [](const Keyed &a, const Keyed &b) {
+        return std::tie(a.rank, a.group, a.within, a.title, a.index) <
+               std::tie(b.rank, b.group, b.within, b.title, b.index);
+    });
+    std::vector<size_t> out;
+    out.reserve(keyed.size());
+    for (const auto &k : keyed)
+        out.push_back(k.index);
+    return out;
+}
+
+std::vector<ListRow> listRows(const std::vector<LibraryEntry> &entries, const std::vector<size_t> &shown,
+                              ListOrder order, const std::vector<int> &stars) {
+    std::vector<ListRow> rows;
+    rows.reserve(shown.size() + shown.size() / 4);
+    bool first = true;
+    ListGroup last;
+    for (size_t i : shown) {
+        auto g = listGroup(entries[i], order, i < stars.size() ? stars[i] : -1);
+        if (first || !(g == last)) {
+            first = false;
+            last = g;
+            rows.push_back({i, true, std::move(g)});
+        }
+        rows.push_back({i, false, {}});
+    }
+    return rows;
+}
+
+size_t jumpTarget(const std::vector<ListRow> &rows, size_t at, bool right) {
+    if (rows.empty())
+        return 0;
+    at = std::min(at, rows.size() - 1);
+    auto headerOf = [&](size_t r) {
+        while (r > 0 && !rows[r].header)
+            --r;
+        return r;
+    };
+    auto same = [&](size_t a, size_t b) {
+        const ListGroup &x = rows[a].group, &y = rows[b].group;
+        return x.letter ? x.letter == y.letter : x == y;
+    };
+    auto startOf = [&](size_t h) {
+        while (h > 0 && same(headerOf(h - 1), h))
+            h = headerOf(h - 1);
+        return h;
+    };
+    const size_t here = startOf(headerOf(at));
+    if (right) {
+        for (size_t r = here + 1; r < rows.size(); ++r)
+            if (rows[r].header && !same(r, here))
+                return r;
+        return 0;
+    }
+    if (at > here + 1)
+        return here;
+    return startOf(headerOf(here == 0 ? rows.size() - 1 : here - 1));
 }
 } // namespace fret

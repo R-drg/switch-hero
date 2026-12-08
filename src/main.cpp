@@ -106,7 +106,7 @@ struct Settings {
     // the first switch to reach for when frames drop.
     bool filmGrain = true;
     bool stage = true; // the band, lights and crowd behind the highway
-    int sortMode = 0;           // song list order: 0 title, 1 artist, 2 best stars
+    int sortMode = 0;           // song list order, a ListOrder: 0 title, 1 artist, 2 best stars, then the groupings
     int hitWindow = 1;          // 0 strict, 1 normal, 2 lenient
     // Volumes run 0 to 10.
     int musicVolume = 10, sfxVolume = 8;
@@ -168,7 +168,7 @@ struct Settings {
             if (k == "stage")
                 stage = v != 0;
             if (k == "sort_mode")
-                sortMode = whole(v, 0, 2);
+                sortMode = whole(v, 0, ListOrders - 1);
             if (k == "hit_window")
                 hitWindow = whole(v, 0, 2);
             if (k == "music_volume")
@@ -1789,15 +1789,24 @@ int main(int argc, char **argv) {
         std::array<int, Controller::maxPlayers> seatShownMisses{};
         std::array<bool, Controller::maxPlayers> seatWasPower{};
         size_t selected = 0, trackIndex = 0;
-        // Song list order, and the groups left/right jump between: first letters
-        // of the title or artist, or star counts when sorted by best stars.
-        static const char *const sortNames[] = {"TITLE", "ARTIST", "STARS"};
-        auto groupOf = [&](const Entry &e) -> std::string {
-            if (settings.sortMode == 2) {
-                const int stars = scores.bestStars(e.folder.filename().string());
-                return stars < 0 ? "NEW" : std::to_string(stars) + "*";
+        // Song list orders (see sortLibrary), by ListOrder.
+        static const char *const sortNames[] = {"TITLE", "ARTIST", "STARS", "YEAR",
+                                                "GENRE", "SOURCE", "LENGTH", "DIFFICULTY"};
+        static_assert(sizeof sortNames / sizeof *sortNames == ListOrders, "a name for every order");
+        auto listOrder = [&] { return ListOrder(settings.sortMode); };
+        // Every song's best stars, which the Stars order needs; the others don't.
+        auto bestStars = [&] {
+            std::vector<int> stars;
+            if (listOrder() == ListOrder::Stars) {
+                stars.reserve(entries.size());
+                for (const auto &e : entries)
+                    stars.push_back(scores.bestStars(e.folder.filename().string()));
             }
-            return std::string(1, jumpLetter(sortKey(settings.sortMode == 1 ? e.artist : e.name)));
+            return stars;
+        };
+        // A group header as it reads in the current language.
+        auto groupText = [](const ListGroup &g) {
+            return g.arg.empty() ? std::string(tr(g.label.c_str())) : tr(g.label.c_str(), g.arg);
         };
         // The song search (see searchLibrary): what was searched for, and the
         // songs the list shows, as positions in `entries` in list order: the
@@ -1812,37 +1821,34 @@ int main(int argc, char **argv) {
             return size_t(std::lower_bound(visible.begin(), visible.end(), selected) - visible.begin());
         };
         auto listed = [&]() { return visibleRow() < visible.size() && visible[visibleRow()] == selected; };
+        // What the list draws: the songs in `visible`, each group under a header.
+        std::vector<ListRow> listing;
+        // The selected song's row in `listing`.
+        auto listingRow = [&]() {
+            auto r = size_t(std::lower_bound(listing.begin(), listing.end(), selected,
+                                             [](const ListRow &row, size_t s) { return row.entry < s; }) -
+                            listing.begin());
+            while (r < listing.size() && listing[r].header)
+                ++r; // a header carries the song under it
+            return r;
+        };
         // Searches the list as it is now. The selected song stays selected if
         // the search finds it; otherwise the cursor goes to the first song found
         // or, with `nearest`, to the one closest below where it was.
         auto refilter = [&](bool nearest) {
             visible = searchLibrary(entries, songSearch);
             searchShown = songSearch;
+            listing = listRows(entries, visible, listOrder(), bestStars());
             if (!visible.empty() && !listed())
                 selected = nearest ? visible[std::min(visibleRow(), visible.size() - 1)] : visible.front();
         };
         auto sortEntries = [&]() {
             const fs::path keep = selected < entries.size() ? entries[selected].folder : fs::path();
-            struct Keyed {
-                std::string primary, title;
-                int stars;
-                Entry entry;
-            };
-            std::vector<Keyed> keyed;
-            keyed.reserve(entries.size());
-            for (auto &e : entries)
-                keyed.push_back({sortKey(settings.sortMode == 1 ? e.artist : e.name), sortKey(e.name),
-                                 settings.sortMode == 2 ? scores.bestStars(e.folder.filename().string()) : 0, std::move(e)});
-            std::stable_sort(keyed.begin(), keyed.end(), [&](const Keyed &a, const Keyed &b) {
-                if (a.stars != b.stars)
-                    return a.stars > b.stars; // most stars first, unplayed last
-                if (a.primary != b.primary)
-                    return a.primary < b.primary;
-                return a.title < b.title;
-            });
-            entries.clear();
-            for (auto &k : keyed)
-                entries.push_back(std::move(k.entry));
+            std::vector<Entry> sorted;
+            sorted.reserve(entries.size());
+            for (size_t i : sortLibrary(entries, listOrder(), bestStars()))
+                sorted.push_back(std::move(entries[i]));
+            entries = std::move(sorted);
             for (size_t i = 0; i < entries.size(); ++i)
                 if (entries[i].folder == keep)
                     selected = i;
@@ -3309,39 +3315,20 @@ int main(int argc, char **argv) {
                         selectEntry();
                         audio.playSfx(Sfx::Move);
                     }
-                    // Left/right jump between letter groups (or star groups): right
-                    // to the start of the next one, left back to the start of this
-                    // one, or of the previous one when already there.
+                    // Left/right jump between groups (see jumpTarget), landing on
+                    // the first song under the group's header.
                     if (left || right) {
-                        const size_t row = visibleRow();
-                        auto groupAt = [&](size_t r) { return groupOf(entries[visible[r]]); };
-                        auto startOf = [&](size_t r) {
-                            const std::string g = groupAt(r);
-                            while (r > 0 && groupAt(r - 1) == g)
-                                --r;
-                            return r;
-                        };
-                        size_t target = row;
-                        if (right) {
-                            const std::string g = groupAt(row);
-                            while (target < n && groupAt(target) == g)
-                                ++target;
-                            if (target == n)
-                                target = 0;
-                        } else {
-                            target = startOf(row);
-                            if (target == row)
-                                target = startOf(row == 0 ? n - 1 : row - 1);
-                        }
-                        if (target != row) {
-                            selected = visible[target];
+                        const size_t target = jumpTarget(listing, listingRow(), right);
+                        if (listing[target + 1].entry != selected) {
+                            selected = listing[target + 1].entry;
                             selectEntry();
                         }
-                        jumpLabel = tr(groupOf(entries[selected])), jumpShownAt = now();
+                        const ListGroup &g = listing[target].group;
+                        jumpLabel = g.letter ? std::string(1, g.letter) : groupText(g), jumpShownAt = now();
                         audio.playSfx(Sfx::Move);
                     }
                     if (press(settings.wiiGuitar ? settings.guitar.frets[4] : 33) || key(SDL_SCANCODE_Z)) {
-                        settings.sortMode = (settings.sortMode + 1) % 3;
+                        settings.sortMode = int(nextListOrder(listOrder()));
                         sortEntries(); // the same song stays selected
                         jumpLabel = tr(sortNames[settings.sortMode]), jumpShownAt = now();
                         audio.playSfx(Sfx::Toggle);
@@ -5167,9 +5154,10 @@ int main(int argc, char **argv) {
                 if (!entries.empty()) {
                     // Current order, on a strip of tape like a label on the case.
                     tape(690, 66, 230, 46, -2.5f);
+                    const std::string order = tr("by {}", tr(sortNames[settings.sortMode]));
                     auto by = marker(22, ink::marker, -2.5f);
-                    by.align = Align::Center;
-                    text(690, 50, tr("by {}", tr(sortNames[settings.sortMode])), by);
+                    by.align = Align::Center, by.size = fitSize(order, by, 200);
+                    text(690, 50 + (22 - by.size) / 2, order, by);
                 }
                 star(1246, 186, 16, 12, {255, 198, 44, 255}, {18, 18, 22, 255});
                 star(28, 322, 13, -8, {226, 32, 44, 255}, {18, 18, 22, 255});
@@ -5202,13 +5190,57 @@ int main(int argc, char **argv) {
                     line2.align = Align::Center;
                     text(640, 468, tr("or press + to download charts"), line2);
                 } else {
-                    const int rows = 6, count = int(visible.size()), at = int(visibleRow());
-                    int first = std::clamp(at - rows / 2, 0, std::max(0, count - rows));
-                    for (int row = 0; row < rows && first + row < count; ++row) {
-                        const size_t index = visible[size_t(first + row)];
+                    // Songs on strips of tape, each group under a stencilled header.
+                    // The cursor sits mid-list where it can, and the rows fill
+                    // the space from whichever end the list has left.
+                    constexpr float top = 192, height = 432, songH = 72, headH = 44;
+                    auto rowH = [&](size_t r) { return listing[r].header ? headH : songH; };
+                    const size_t at = std::min(listingRow(), listing.size() - 1);
+                    size_t first = at, last = at + 1;
+                    float used = 0;
+                    auto fill = [&](float room) {
+                        first = at, last = at + 1, used = songH;
+                        while (first > 0 && used + rowH(first - 1) <= (room + songH) / 2)
+                            used += rowH(--first);
+                        while (last < listing.size() && used + rowH(last) <= room)
+                            used += rowH(last++);
+                        while (first > 0 && used + rowH(first - 1) <= room)
+                            used += rowH(--first);
+                    };
+                    fill(height);
+                    // When the top row is mid-group, its header stays pinned above it.
+                    size_t pinned = listing.size();
+                    if (!listing[first].header) {
+                        fill(height - headH);
+                        if (!listing[first].header)
+                            for (pinned = first; listing[pinned].header == false;)
+                                --pinned; // the list starts with a header
+                        else
+                            while (last < listing.size() && used + rowH(last) <= height)
+                                used += rowH(last++);
+                    }
+                    float y = top;
+                    auto header = [&](size_t r) {
+                        const std::string head = groupText(listing[r].group);
+                        auto st = stencil(24, ink::chrome, ink::steel);
+                        st.maxWidth = 560;
+                        text(96, y + 12, head, st);
+                        const float w = std::min(560.0f, measure(head, Face::Stencil, 24));
+                        rect(96 + w + 16, y + 25, std::max(0.0f, 590 - w), 2, alpha(ink::acid, .45f));
+                        y += headH;
+                    };
+                    if (pinned < listing.size())
+                        header(pinned);
+                    for (size_t r = first; r < last; ++r) {
+                        if (listing[r].header) {
+                            header(r);
+                            continue;
+                        }
+                        const size_t index = listing[r].entry;
                         const bool on = index == selected;
-                        const float cy = 228 + row * 72, cx = 380 + (on ? 22 : 0);
-                        const float angle = (hash01(uint32_t(first + row) * 61) - .5f) * 3;
+                        const float cy = y + songH / 2, cx = 380 + (on ? 22 : 0);
+                        y += songH;
+                        const float angle = (hash01(uint32_t(r) * 61) - .5f) * 3;
                         if (on)
                             glow(cx, cy, 760, 130, alpha(ink::acid, .22f));
                         tape(cx, cy, 620, 66, angle, on ? 1.0f : .66f);
@@ -5238,12 +5270,12 @@ int main(int argc, char **argv) {
                     }
                     if (first > 0)
                         text(380, 176, "^", marker(28, ink::faint));
-                    if (first + rows < count)
+                    if (last < listing.size())
                         text(380, 632, "v", marker(28, ink::faint));
                     {
                         auto pos = marker(22, ink::faint, -2);
                         pos.align = Align::Right;
-                        text(692, 636, std::to_string(at + 1) + " / " + std::to_string(count), pos);
+                        text(692, 636, std::to_string(visibleRow() + 1) + " / " + std::to_string(visible.size()), pos);
                     }
                     // Cover art tucked behind the disc, like a sleeve in the case.
                     photo(albumArt, 878, 286, 236, -9 + hash01(uint32_t(selected) * 977) * 7);
@@ -5312,11 +5344,13 @@ int main(int argc, char **argv) {
                     text(60, 644, message, marker(22, messageInk(), -1));
                 // The group a jump landed on, or the new order, stamped over the list.
                 if (const float pop = decay(ui - jumpShownAt, .7); pop > 0 && !confirmDelete) {
-                    auto big = stencil(jumpLabel.size() > 2 ? 90.0f : 150.0f, ink::chrome, {116, 122, 138, 255});
+                    const float size = jumpLabel.size() > 2 ? 90.0f : 150.0f;
+                    auto big = stencil(size, ink::chrome, {116, 122, 138, 255});
+                    big.size = fitSize(jumpLabel, big, 680); // a genre or source name can be long
                     big.align = Align::Center, big.glow = alpha(ink::blood, .8f * pop), big.glowSpread = 1.25f;
                     big.top = alpha(big.top, std::min(1.0f, pop * 2)), big.bottom = alpha(big.bottom, std::min(1.0f, pop * 2));
                     big.outline = alpha(big.outline, std::min(1.0f, pop * 2));
-                    text(380, 330 - 30 * (1 - pop), jumpLabel, big);
+                    text(380, 330 - 30 * (1 - pop) + (size - big.size) / 2, jumpLabel, big);
                 }
                 if (confirmDelete && selected < entries.size()) {
                     // Deleting is permanent, so it says exactly what goes and

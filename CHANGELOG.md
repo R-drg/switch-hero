@@ -10,6 +10,13 @@
   whose title, artist or album holds every word typed, ignoring case, accents
   and punctuation. The search and how many songs it found stay on screen; B
   clears it before leaving the list.
+- Sort and group the song list as Rock Band 3 does: ZR now steps through
+  title, artist, year, genre, source, length, guitar difficulty and stars,
+  and the list shows a header over each group (letters, artists, decades,
+  genres, the game or pack a song comes from, length bands, difficulty 0 to 6
+  and star counts). The cursor skips the headers, the top group's header stays
+  pinned, and left/right jump between groups. Titles and artists sort without
+  a leading "The", accents or punctuation.
 
 ## 0.4.1
 
