@@ -1,4 +1,11 @@
 # Changelog
+## Unreleased
+
+### Lyrics
+- The next lyric line shows under the one being sung, smaller and dimmer, as
+  in Rock Band. Between close lines the next one moves up as soon as the
+  previous ends; after a longer rest it still shows just before it starts.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the
