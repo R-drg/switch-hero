@@ -5,6 +5,11 @@
 - The song list cache keeps each song's album, genre, year, source, length and
   guitar difficulty from song.ini, still without opening the chart. The first
   start after updating scans the card once to fill them in.
+- Search the song list: ZL (the guitar's Minus in Wii guitar mode, / on a
+  keyboard) opens the Switch's keyboard and the list keeps only the songs
+  whose title, artist or album holds every word typed, ignoring case, accents
+  and punctuation. The search and how many songs it found stay on screen; B
+  clears it before leaving the list.
 
 ## 0.4.1
 

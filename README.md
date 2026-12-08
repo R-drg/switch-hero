@@ -169,7 +169,7 @@ delete the old folder so the Homebrew Menu only lists Switch Hero.
   cursor rests, and previews open their audio off the main thread too, so
   scrolling a big library never hitches. The song list sorts by title, artist
   or best stars (ZR), and left/right jump between letters, or between star
-  counts when sorted by stars.
+  counts when sorted by stars. ZL searches it by title, artist or album.
 - **Song previews.** Rest on a song and it fades in from its
   `preview_start_time` (or 30% of the way in), then loops.
 - **Rock meter, star power and no-fail mode.** A miss drains the meter three
@@ -258,6 +258,7 @@ several face buttons under one thumb.
 | Move through menus | D-pad up/down | Up/down |
 | Jump to the next/previous letter in the song list | D-pad left/right | Left/right |
 | Change the song list order (title, artist, stars) | ZR | Z |
+| Search the song list (title, artist, album) | ZL | / |
 | Select / confirm | A | Enter |
 | Back (menus) | B or Minus | Escape |
 | Options from the song list | Y | Tab |
@@ -294,6 +295,17 @@ one part), then a **difficulty**. All four difficulties are always listed,
 and the ones the chart doesn't have are greyed out and skipped. The song list
 shows each part's charted difficulties as E/M/H/X badges. The game remembers
 the last part and difficulty you played and opens the next song on them.
+
+**Searching the song list.** Press ZL on the song list (the guitar's Minus in
+Wii guitar mode, where ZL is the red fret; / on a keyboard) and type part of a
+title, artist or album. The Switch opens its system keyboard; on desktop the
+list narrows as you type, Enter keeps the search and Escape cancels it. Case,
+accents and punctuation don't matter ("motley" finds Mötley Crüe, "acdc" finds
+AC/DC), and with several words a song needs all of them, in any order and in
+any of the three. The search stays above the list with the number of songs it
+found, and sorting, jumping and previews work on what it found. B clears the
+search, staying on the song you're on, before it leaves the list; searching
+for nothing clears it too.
 
 **Pause** (Plus) offers resume, restart, change difficulty and quit to the song
 list. B, Minus or Plus resumes, so backing out of a pause never throws the song
@@ -426,7 +438,7 @@ can be seen moving before a song. Highways and colors mix freely.
 
 Select **WII GUITAR** in Options → Gameplay → Controller mode. This uses the
 guitar's own five-fret layout, strum judgement, guitar menu shortcuts, Minus
-for star power and the whammy bar. If the frets come out swapped (a different
+for star power (and to search the song list) and the whammy bar. If the frets come out swapped (a different
 MissionControl build sends them on other buttons), rebind them in Options →
 Controls: in guitar mode that page edits the guitar's layout, and the menu
 shortcuts (green confirm, red back) follow it.
@@ -751,7 +763,8 @@ First hardware check:
 
 - **core**: tempo changes, chart/MIDI equivalence, offset precedence, note
   modifiers, SysEx boundaries, malformed input, stem selection, hit rules,
-  extended sustains, star power and the rock meter. Its fixtures are generated
+  extended sustains, star power and the rock meter, and the song list's cache
+  and search. Its fixtures are generated
   by `tests/make_fixtures.py`, which needs ffmpeg built with libvorbis.
 - **audio**: WAV, OGG, Opus, MP3 and FLAC decoding, plus playback, pause and restart.
 - **timing**: the song clock against a stepped audio clock (speed, settling,
@@ -782,6 +795,7 @@ the software works together, not physical sound or output latency.
 ## Source map
 
 - `src/song.cpp`: chart/MIDI parsing, metadata, tempo conversions, stem discovery.
+- `src/library.cpp`: the song list: the card scan, its cache and the search.
 - `include/game.hpp`: timing judgement, sustains, combo, star power and rock meter.
 - `include/clock.hpp`: the song clock.
 - `include/calibration.hpp`: tap-along offset calibration.

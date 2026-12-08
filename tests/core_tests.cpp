@@ -36,6 +36,31 @@ int main(int argc, char **argv) {
         check(jumpLetter(sortKey("the Offspring")) == 'O' && jumpLetter("3 doors") == '#' && jumpLetter("") == '#',
               "jump letters");
         {
+            // The song search ignores case, accents and punctuation, and finds a
+            // song when every word turns up in its title, artist or album.
+            check(searchFold("Mötley Crüe") == "motley crue" && searchFold("AC/DC") == "acdc" &&
+                      searchFold("  Don\u2019t <color=#f00>Stop</color>  Me ") == "dont stop me" &&
+                      searchFold("\u00c6ROSMITH \u0152uvre \u0141\u00f3d\u017a") == "aerosmith oeuvre lodz",
+                  "search text is folded");
+            std::vector<LibraryEntry> list(4);
+            list[0].name = "Shout at the Devil", list[0].artist = "Mötley Crüe", list[0].album = "Shout at the Devil";
+            list[1].name = "Highway to Hell", list[1].artist = "AC/DC", list[1].album = "Highway to Hell";
+            list[2].name = "(Don't Fear) The Reaper", list[2].artist = "Blue Öyster Cult";
+            list[2].album = "Agents of Fortune";
+            list[3].name = "Ace of Spades", list[3].artist = "Motörhead", list[3].album = "Ace of Spades";
+            using Found = std::vector<size_t>;
+            check(searchLibrary(list, "motley") == Found{0} && searchLibrary(list, "MÖTLEY") == Found{0},
+                  "case and accents are ignored");
+            check(searchLibrary(list, "mot") == Found{0, 3}, "part of a word is enough");
+            check(searchLibrary(list, "acdc") == Found{1} && searchLibrary(list, "ac/dc") == Found{1},
+                  "punctuation is ignored");
+            check(searchLibrary(list, "fortune oyster") == Found{2} && searchLibrary(list, "dont fear") == Found{2},
+                  "words match in any order and any field, albums included");
+            check(searchLibrary(list, "devil hell").empty(), "every word must be found");
+            check(searchLibrary(list, "").size() == 4 && searchLibrary(list, " ?! ").size() == 4,
+                  "a search with no words finds every song");
+        }
+        {
             // Interface text: English passes through, Portuguese is looked up by
             // the English text, placeholders fill in order, unknown text is kept.
             using lang::tr;
