@@ -124,6 +124,10 @@ struct Settings {
     // is the heaviest thing the game can ask of the console.
     bool backgroundVideo = false;
     bool lyrics = true; // the sung line over the far end of the highway, for songs that chart one
+    // The song progress bar at the top right, with the part's star power,
+    // solos, Big Rock Ending and breaks on it; off leaves just the time.
+    bool progressBar = true;
+    bool sectionNames = true; // the chart's sections notched on the bar, and the current one named
     void load(const fs::path &path) {
         std::ifstream f(path);
         std::string line;
@@ -165,6 +169,10 @@ struct Settings {
                 backgroundVideo = v != 0;
             if (k == "lyrics")
                 lyrics = v != 0;
+            if (k == "progress_bar")
+                progressBar = v != 0;
+            if (k == "section_names")
+                sectionNames = v != 0;
             if (k == "stage")
                 stage = v != 0;
             if (k == "sort_mode")
@@ -219,7 +227,8 @@ struct Settings {
           << "\nfilm_grain " << filmGrain << "\nstage " << stage
           << "\nsort_mode " << sortMode << "\nhit_window " << hitWindow << "\nmusic_volume " << musicVolume
           << "\nsfx_volume " << sfxVolume << "\nhighway " << highway << "\npalette " << palette << "\nrumble " << rumble
-          << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << "\nlyrics " << lyrics << '\n';
+          << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << "\nlyrics " << lyrics
+          << "\nprogress_bar " << progressBar << "\nsection_names " << sectionNames << '\n';
         if (language >= 0)
             f << "language " << language << '\n';
         if (!lastSong.empty())
@@ -1260,7 +1269,7 @@ void menu(float cx, float y, float spacing, const std::vector<std::string> &item
 
 // The options screens: a short list of categories, each opening its own page,
 // so every setting sits under a name that says what it is for.
-enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage };
+enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage, ProgressBar, SectionNames };
 struct OptionRow {
     Opt id;
     int fret = 0;
@@ -1350,6 +1359,12 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
                             tr("This build has no video support."), false});
         rows.push_back({Opt::Lyrics, 0, tr("Lyrics"), tr(s.lyrics ? "ON" : "OFF"),
                         tr("Shows the words over the highway as they are sung, for songs that have them."), true});
+        rows.push_back({Opt::ProgressBar, 0, tr("Progress bar"), tr(s.progressBar ? "ON" : "OFF"),
+                        tr(s.progressBar ? "Star power in blue, solos in gold, the Big Rock Ending in red, breaks in violet."
+                                         : "Only the song's time shows at the top right."),
+                        true});
+        rows.push_back({Opt::SectionNames, 0, tr("Section names"), tr(s.sectionNames ? "ON" : "OFF"),
+                        tr("Marks the song's sections on the progress bar and names the one you are in."), true});
     } else if (page == 5) {
         // Each language is shown in its own name, so a player who cannot read
         // the current one still recognises theirs.
@@ -1717,6 +1732,7 @@ int main(int argc, char **argv) {
         bool wasPower = false;
         std::unique_ptr<Song> song;
         std::unique_ptr<Session> session;
+        Timeline timeline; // single player's progress bar, built when the song starts
         // Split-screen multiplayer. `multi` is null in single player, and every
         // multiplayer branch below is guarded on it, so the single-player path
         // stays exactly the code it was.
@@ -2304,6 +2320,7 @@ int main(int argc, char **argv) {
                     audio.load(*song, std::move(readyAudio));
                     runStart = 0;
                 }
+                timeline = buildTimeline(*song, song->tracks[trackIndex], audio.duration() - song->offset);
                 multi.reset(); // single player owns the screen again
                 newRun();
                 openVideo();
@@ -3633,6 +3650,20 @@ int main(int argc, char **argv) {
                     case Opt::Lyrics:
                         if (delta || accept) {
                             settings.lyrics = !settings.lyrics;
+                            if (accept)
+                                audio.playSfx(Sfx::Toggle, .8f);
+                        }
+                        break;
+                    case Opt::ProgressBar:
+                        if (delta || accept) {
+                            settings.progressBar = !settings.progressBar;
+                            if (accept)
+                                audio.playSfx(Sfx::Toggle, .8f);
+                        }
+                        break;
+                    case Opt::SectionNames:
+                        if (delta || accept) {
+                            settings.sectionNames = !settings.sectionNames;
                             if (accept)
                                 audio.playSfx(Sfx::Toggle, .8f);
                         }
@@ -6370,14 +6401,27 @@ int main(int argc, char **argv) {
                     }
                 }
                 {
+                    // The time, over the progress bar: what the part has coming
+                    // (star power, solos, the ending, breaks) and the section
+                    // being played, named on the left.
+                    const std::string clock = timeText(audio.position()) + " / " + timeText(audio.duration());
                     auto t = body(19, ink::dim);
                     t.align = Align::Right;
-                    text(1236, 30, timeText(audio.position()) + " / " + timeText(audio.duration()), t);
+                    text(1236, 30, clock, t);
+                    if (settings.progressBar) {
+                        songProgress(948, 58, 288, 12, timeline, time, settings.sectionNames);
+                        const int k = settings.sectionNames ? timeline.sectionAt(time) : -1;
+                        if (k >= 0) {
+                            // Long names shrink a little before they are cut short.
+                            const std::string &name = timeline.sections[size_t(k)].name;
+                            const float room = 288 - measure(clock, Face::Body, 19) - 18;
+                            auto s = marker(22, {198, 200, 212, 255}, -2);
+                            s.size = std::max(16.0f, fitSize(name, s, room));
+                            s.maxWidth = room + 1; // a name shrunk to fit is never cut by rounding
+                            text(948, 24 + (22 - s.size) * .5f, name, s);
+                        }
+                    }
                 }
-                const float progress = float(std::clamp(audio.position() / std::max(1.0, audio.duration()), 0.0, 1.0));
-                rect(960, 66, 276, 3, {60, 62, 74, 255});
-                rect(960, 66, 276 * progress, 3, ink::chrome);
-                glow(960 + 276 * progress, 67, 26, 26, alpha(ink::blood, .9f));
                 // The read-outs are bolted to an amp faceplate rather than floating on
                 // the wall. Unanchored text sitting in the dark is what makes a HUD
                 // read as debug output with a nice font; a panel gives the numbers a
@@ -6892,6 +6936,12 @@ int main(int argc, char **argv) {
                 }
                 if (o == "play" && session && frames > 0)
                     session->meter = std::max(session->meter, .6);
+                if (frames == 0 && o == "customize" && (screen == Screen::Main || screen == Screen::Language)) {
+                    // Options > Customize: SWITCH_HERO_OPEN=customize SWITCH_HERO_ROW=n.
+                    optionsReturn = Screen::Main, optionsPage = CustomizePage, confirmReset = false;
+                    settingRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 0;
+                    screen = Screen::Settings;
+                }
                 if (frames == 0 && o == "menu")
                     screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
                 else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {

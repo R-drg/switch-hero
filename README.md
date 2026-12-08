@@ -185,6 +185,9 @@ delete the old folder so the Homebrew Menu only lists Switch Hero.
 - **Solos and section breakdown.** Solos get a live counter and a
   "SOLO 94%" call-out with a bonus, and the results screen breaks a run down by
   section (see [Solos and sections](#solos-and-sections)).
+- **Song progress bar.** The time over a bar that marks the part's star power,
+  solos, Big Rock Ending and breaks, with the current section named (see
+  [Customization](#customization)).
 - **Customization.** 13 highways and 24 note colour palettes (see
   [Customization](#customization)).
 - **Whammy, rumble and hit ratings.** Whammy fills star power on star
@@ -317,7 +320,7 @@ panel:
 - **Controls:** fret, star power and open-note buttons, controller test,
   reset all options (press A twice to confirm).
 - **Customize:** highway and note colours, with a live preview, the
-  background video and lyrics.
+  background video, lyrics, the progress bar and section names.
 - **Language:** English or Português.
 
 On the results screen, **Y** switches to a section-by-section view.
@@ -392,13 +395,29 @@ rules, not a promise of exact Clone Hero score parity.
 ### Customization
 
 Options -> Customize picks the **highway** and the **note colors**, and turns
-the **background video** and **lyrics** on or off.
+the **background video**, **lyrics**, the **progress bar** and **section
+names** on or off.
 
 - **Lyrics (on by default):** for songs that chart them (`lyric` events in a
   `.chart`, or the PART VOCALS track of a `notes.mid`), the line being sung
   shows over the far end of the highway and lights up a syllable at a time.
   Between phrases the next one shows dimmed just before it starts. Single
   player only.
+
+- **Progress bar (on by default):** the song's time sits over a bar at the top
+  right that fills with steel as the song plays. Marked on it, for the part
+  you are playing: star power phrases in blue, solos in gold, the Big Rock
+  Ending in red (Rock Band's MIDI notes 120-124, from the `[coda]` event), and
+  breaks in violet: five seconds or more with nothing to play (no note starts
+  and no sustain rings), including the run-out after the last note. What is
+  still to come keeps its full colour; what you have played washes into the
+  steel. Off leaves just the time. Single player only; split screen keeps its
+  shared time and line.
+
+- **Section names (on by default):** notches the chart's sections (the same
+  ones practice and the results breakdown use) on the progress bar, underlines
+  the one being played and names it next to the time. Charts that name no
+  sections show neither.
 
 - **Background video (off by default):** when a song folder has a
   `video.webm`, it plays full screen behind the highway, dimmed so the notes
@@ -591,6 +610,7 @@ checks its audio.
 | Natural and forced HOPOs, tap notes | Parsed; used by strum mode |
 | MIDI enhanced opens and Phase Shift open/tap SysEx | Implemented, including inclusive tap-end behavior |
 | Star-power phrases | Implemented, including MIDI 103/116 selection |
+| Big Rock Ending (MIDI 120-124, `[coda]`) | Shown on the progress bar; no BRE scoring, its notes play as regular notes |
 | OGG Vorbis, Opus, MP3 | Desktop tested; Switch decoders built in, awaiting a full hardware run |
 | Separate stems | Synchronized streaming mix; numbered drums/vocals replace corresponding combined stems |
 | WAV | Desktop tested; Switch supports mono/stereo PCM16 and float32 |

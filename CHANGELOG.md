@@ -1,4 +1,17 @@
 # Changelog
+## Unreleased
+
+### Progress bar
+- The time at the top right sits over a song progress bar, as in Rock Band 3
+  Deluxe: it fills as the song plays and marks the part's star power phrases
+  (blue), solos (gold), Big Rock Ending (red) and breaks of five seconds or
+  more (violet). Single player; split screen is unchanged.
+- The chart's sections are notched on the bar, and the one being played is
+  underlined and named next to the time.
+- Options > Customize > Progress bar and Section names turn them off.
+- Rock Band charts' Big Rock Ending (MIDI notes 120-124 from `[coda]`) is now
+  read, for the bar only; its notes still play as regular notes.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the
