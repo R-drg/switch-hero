@@ -141,6 +141,33 @@ int main(int argc, char **argv) {
             check(practiceSections(a).size() == 2, "named sections are used for practice");
         }
         {
+            // The song list's track details.
+            check(releaseYear("1985") == "1985" && releaseYear(", 1985") == "1985" &&
+                      releaseYear("1985-06-01") == "1985" && releaseYear("06/01/1985") == "1985" &&
+                      releaseYear("'85") == "" && releaseYear("") == "",
+                  "the year is the first four digits in a row");
+            Song s;
+            s.duration = 61.9;
+            s.metadata = {{"album", "<color=#ff0000>Debut</color> Album"}, {"year", ", 1999"}, {"genre", " Rock "},
+                          {"frets", "Someone"}, {"song_length", "185500"}};
+            auto d = songDetails(s);
+            check(d.album == "Debut Album" && d.year == "1999" && d.genre == "Rock" && d.charter == "Someone",
+                  "details are read from the metadata, tags stripped, frets standing in for charter");
+            check(d.length == "3:05", "song_length is the length");
+            check(detailLine(d) == "Debut Album (1999)  /  Rock", "details on one line");
+            const auto rows = detailRows(d);
+            check(rows.size() == 5 && std::string(rows[0].first) == "album" && rows[4].second == "Someone",
+                  "detail rows in order");
+            s.metadata = {{"charter", "Charter"}, {"frets", "Someone"}, {"song_length", "0"}, {"year", "n/a"}};
+            d = songDetails(s);
+            check(d.charter == "Charter" && d.length == "1:01" && d.year.empty(),
+                  "charter wins over frets; without song_length the chart's end is the length");
+            check(detailLine(d).empty() && detailRows(d).size() == 2 && std::string(detailRows(d)[0].first) == "length",
+                  "missing details are left out");
+            d.year = "2001";
+            check(detailLine(d) == "2001", "a year on its own");
+        }
+        {
             // A solo pays a flat bonus per note hit when its last note is judged.
             Session solo(a, a.tracks[0]);
             solo.gamepadMode = true;
