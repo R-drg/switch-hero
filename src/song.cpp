@@ -266,6 +266,26 @@ size_t LyricPhrase::sungBytes(double time) const {
     }
     return sung;
 }
+LyricLines lyricLines(const std::vector<LyricPhrase> &lyrics, double time) {
+    LyricLines out;
+    for (size_t i = 0; i < lyrics.size(); ++i) {
+        const auto &ph = lyrics[i];
+        if (time >= ph.endTime)
+            continue;
+        // A phrase lights up a moment early so its first syllable is never missed.
+        if (ph.startTime - .05 > time) {
+            const bool follows = i > 0 && ph.startTime - lyrics[i - 1].endTime <= lyricFollowOn;
+            if (!follows && ph.startTime - time >= lyricLead)
+                return out;
+            out.upcoming = true;
+        }
+        out.current = &ph;
+        if (i + 1 < lyrics.size() && lyrics[i + 1].startTime - ph.endTime <= lyricFollowOn)
+            out.next = &lyrics[i + 1];
+        return out;
+    }
+    return out;
+}
 // Builds phrases from words and phrase markers, both sorted by tick. Words
 // outside any marked phrase (or a chart with no markers at all) are grouped
 // at pauses of more than a beat and a half, or every eight words.

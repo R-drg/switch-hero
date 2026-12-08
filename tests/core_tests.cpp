@@ -275,6 +275,34 @@ int main(int argc, char **argv) {
             fs::remove_all(dir);
         }
         {
+            // Which lyric lines show when: the phrase being sung on top and the
+            // one that follows on underneath; between phrases the next one moves
+            // up early, and after a long rest it comes up just before it starts.
+            auto phrase = [](double start, double end) {
+                LyricPhrase p;
+                p.startTime = start, p.endTime = end;
+                return p;
+            };
+            // Back to back, a short gap, then a long rest before the last one.
+            const std::vector<LyricPhrase> ls = {phrase(10, 12), phrase(12, 14), phrase(15, 17), phrase(30, 32)};
+            auto shows = [&](double t, const LyricPhrase *current, bool upcoming, const LyricPhrase *next) {
+                const auto l = lyricLines(ls, t);
+                return l.current == current && l.upcoming == upcoming && l.next == next;
+            };
+            check(shows(5, nullptr, false, nullptr), "nothing long before the first phrase");
+            check(shows(9, &ls[0], true, &ls[1]), "the first phrase comes up just before it starts");
+            check(shows(9.97, &ls[0], false, &ls[1]), "a phrase lights up a moment early");
+            check(shows(11, &ls[0], false, &ls[1]), "the next phrase shows under the one being sung");
+            check(shows(12, &ls[1], false, &ls[2]), "back to back: the next takes over as the first ends");
+            check(shows(14.5, &ls[2], true, nullptr), "a short gap shows the phrase that follows on top");
+            check(shows(16, &ls[2], false, nullptr), "nothing underneath when a long rest follows");
+            check(shows(20, nullptr, false, nullptr) && shows(28.4, nullptr, false, nullptr),
+                  "a long rest shows nothing");
+            check(shows(29, &ls[3], true, nullptr), "after a rest, the phrase comes up just before it starts");
+            check(shows(31, &ls[3], false, nullptr), "the last phrase has nothing underneath");
+            check(shows(32, nullptr, false, nullptr) && !lyricLines({}, 1).current, "nothing after the last phrase");
+        }
+        {
             // The walk: a folder that cannot be read is skipped, not the end of
             // the walk, and a "file" named like a song folder (how the console
             // shows a folder with the archive bit set) is listed with the fix.

@@ -58,6 +58,18 @@ struct LyricPhrase {
     std::string line() const;
     size_t sungBytes(double time) const;
 };
+// The lyric lines to show at `time`, as Rock Band does: the phrase being sung
+// on top, and the one after it underneath when it follows on (starts within
+// lyricFollowOn seconds). Between phrases, a phrase that follows on takes the
+// top line as soon as the one before ends; after a longer rest it comes up
+// lyricLead seconds before it starts. Both lines are null when nothing shows.
+constexpr double lyricLead = 1.5, lyricFollowOn = 3;
+struct LyricLines {
+    const LyricPhrase *current = nullptr; // the top line
+    bool upcoming = false;                // `current` has not started yet
+    const LyricPhrase *next = nullptr;    // the line underneath
+};
+LyricLines lyricLines(const std::vector<LyricPhrase> &lyrics, double time);
 // A raw lyric event as charted ("Hel-", "lo#", "+"): the text to show, or
 // empty for one that shows nothing (a pitch slide). Sets joinNext.
 std::string cleanSyllable(const std::string &raw, bool &joinNext);
