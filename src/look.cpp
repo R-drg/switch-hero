@@ -1602,6 +1602,35 @@ void photo(SDL_Texture *art, float cx, float cy, float size, float angleDeg, flo
     const Uint8 v = u8(255 * shade);
     blitRotated(art, cx, cy, size, size, angleDeg, {v, v, v, 255});
 }
+void sleeve(float cx, float cy, float size, float angleDeg, const std::string &title, const std::string &artist) {
+    const float half = size / 2 + std::max(6.0f, size * .05f), a = angleDeg * Tau / 360;
+    auto at = [&](float dx, float dy) { return rotate({cx + dx, cy + dy}, {cx, cy}, a); };
+    quad(at(-half + 5, -half + 9), at(half + 5, -half + 9), at(half + 5, half + 9), at(-half + 5, half + 9),
+         {0, 0, 0, 150});
+    quad(at(-half, -half), at(half, -half), at(half, half), at(-half, half), {242, 242, 236, 255},
+         {242, 242, 236, 255}, {206, 206, 200, 255}, {214, 214, 208, 255});
+    // Notebook rules and a margin.
+    for (float y = -half + size * .2f; y < half - 4; y += size * .1f) {
+        const auto p = at(-half, y), q = at(half, y);
+        thickLine(p.x, p.y, q.x, q.y, 1.5f, {96, 140, 210, 80});
+    }
+    const auto m0 = at(-half + size * .14f, -half), m1 = at(-half + size * .14f, half);
+    thickLine(m0.x, m0.y, m1.x, m1.y, 1.5f, {214, 64, 64, 100});
+    Style name;
+    name.face = Face::Marker, name.size = size * .13f, name.top = name.bottom = {18, 18, 22, 255};
+    name.angle = angleDeg, name.wobble = 1.2f, name.align = Align::Center, name.maxWidth = size * .78f;
+    const auto t = at(size * .04f, -size * .2f);
+    text(t.x, t.y, title, name);
+    Style by = name;
+    by.size = size * .085f, by.top = by.bottom = {70, 60, 80, 255};
+    const auto b = at(size * .04f, -size * .02f);
+    text(b.x, b.y, artist, by);
+    const auto s = at(half * .62f, half * .6f);
+    star(s.x, s.y, size * .05f, angleDeg - 12, {226, 32, 44, 255}, {18, 18, 22, 255});
+    // Taped down along the top edge.
+    const auto top = at(0, -half + 2);
+    tape(top.x, top.y, size * .42f, size * .11f, angleDeg + 3, .95f);
+}
 void star(float cx, float cy, float r, float angleDeg, SDL_Color fill, SDL_Color edge) {
     auto pts = [&](float s) {
         std::vector<SDL_FPoint> p;

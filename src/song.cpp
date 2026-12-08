@@ -1021,6 +1021,66 @@ char jumpLetter(const std::string &key) {
     const char c = key.empty() ? '#' : key[0];
     return c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : '#';
 }
+std::string releaseYear(const std::string &raw) {
+    size_t run = 0;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        run = raw[i] >= '0' && raw[i] <= '9' ? run + 1 : 0;
+        if (run == 4)
+            return raw.substr(i - 3, 4);
+    }
+    return {};
+}
+SongDetails songDetails(const Song &song) {
+    auto meta = [&](const char *key) {
+        const auto it = song.metadata.find(key);
+        std::string out;
+        bool tag = false;
+        if (it != song.metadata.end())
+            for (char c : it->second) {
+                if (c == '<')
+                    tag = true;
+                else if (c == '>')
+                    tag = false;
+                else if (!tag)
+                    out += c;
+            }
+        return trim(out);
+    };
+    SongDetails d;
+    d.album = meta("album");
+    d.year = releaseYear(meta("year"));
+    d.genre = meta("genre");
+    // Older song.ini files name the charter under "frets", as Clone Hero accepts.
+    d.charter = meta("charter");
+    if (d.charter.empty())
+        d.charter = meta("frets");
+    // The song's own length when song.ini gives one; the chart can end early.
+    double seconds = song.duration;
+    try {
+        if (const double ms = decimal(meta("song_length")); ms > 0 && ms < 24 * 3600 * 1000.0)
+            seconds = ms / 1000;
+    } catch (const std::exception &) {
+    }
+    const int s = int(std::max(0.0, seconds));
+    d.length = std::to_string(s / 60) + (s % 60 < 10 ? ":0" : ":") + std::to_string(s % 60);
+    return d;
+}
+std::vector<std::pair<const char *, std::string>> detailRows(const SongDetails &details) {
+    std::vector<std::pair<const char *, std::string>> rows;
+    for (auto [label, value] : {std::pair{"album", &details.album}, {"year", &details.year}, {"genre", &details.genre},
+                                {"length", &details.length}, {"charter", &details.charter}})
+        if (!value->empty())
+            rows.push_back({label, *value});
+    return rows;
+}
+std::string detailLine(const SongDetails &details) {
+    std::string line = details.album;
+    if (!details.year.empty())
+        line += line.empty() ? details.year : " (" + details.year + ")";
+    if (!details.genre.empty())
+        line += (line.empty() ? "" : "  /  ") + details.genre;
+    return line;
+}
 std::vector<Section> practiceSections(const Song &song) {
     // Sections that start after the last note are empty, and any before the
     // first note would only loop silence.
