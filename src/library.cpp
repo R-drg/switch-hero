@@ -1,5 +1,6 @@
 #include "library.hpp"
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -122,5 +123,108 @@ void saveLibraryCache(const fs::path &file, const std::vector<LibraryEntry> &ent
     std::error_code ec;
     fs::remove(file, ec); // rename cannot replace a file on every platform
     fs::rename(temp, file);
+}
+
+namespace {
+// What an accented Latin letter is searched as, or null for a character that
+// is not a letter (those are dropped like ASCII punctuation).
+const char *plainLetter(uint32_t c) {
+    static const char *const latin1[64] = {
+        "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i", "i",
+        "d", "n", "o", "o", "o", "o", "o", nullptr, "o", "u", "u", "u", "u", "y", "th", "ss",
+        "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i", "i",
+        "d", "n", "o", "o", "o", "o", "o", nullptr, "o", "u", "u", "u", "u", "y", "th", "y"};
+    // Latin Extended-A, U+0100 to U+017F, one letter each but for two pairs.
+    static const char extended[] = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii__jjkkkllllllllllnnnnnnnnn"
+                                   "oooooo__rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+    static_assert(sizeof extended == 129, "one letter per code point");
+    static const char *const letters[26] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+                                            "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"};
+    if (c >= 0xC0 && c <= 0xFF)
+        return latin1[c - 0xC0];
+    if (c == 0x132 || c == 0x133)
+        return "ij";
+    if (c == 0x152 || c == 0x153)
+        return "oe";
+    if (c >= 0x100 && c <= 0x17F)
+        return letters[extended[c - 0x100] - 'a'];
+    return nullptr;
+}
+// searchFold, appended to `out`.
+void appendFold(std::string &out, const std::string &text) {
+    bool tag = false;
+    auto space = [&] {
+        if (!out.empty() && out.back() != ' ')
+            out += ' ';
+    };
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char ch = text[i];
+        if (ch < 0x80) {
+            ++i;
+            if (ch == '<')
+                tag = true;
+            else if (ch == '>')
+                tag = false;
+            else if (tag)
+                continue;
+            else if (std::isalnum(ch))
+                out += char(std::tolower(ch));
+            else if (std::isspace(ch))
+                space();
+            continue; // other punctuation is dropped, so "AC/DC" reads as "acdc"
+        }
+        const int extra = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : ch >= 0xC0 ? 1 : 0;
+        uint32_t c = extra == 3 ? ch & 0x07 : extra == 2 ? ch & 0x0F : ch & 0x1F;
+        size_t j = i + 1;
+        for (int k = 0; k < extra && j < text.size() && (static_cast<unsigned char>(text[j]) & 0xC0) == 0x80; ++k, ++j)
+            c = (c << 6) | (static_cast<unsigned char>(text[j]) & 0x3F);
+        const bool whole = extra > 0 && j - i == size_t(extra + 1);
+        const size_t start = i;
+        i = j;
+        if (tag || !whole)
+            continue; // inside a tag, or a stray byte
+        if (c == 0xA0 || (c >= 0x2000 && c <= 0x200A))
+            space(); // no-break and typographic spaces
+        else if (const char *plain = plainLetter(c))
+            out += plain;
+        else if (c >= 0x100 && (c < 0x2000 || c > 0x206F))
+            out.append(text, start, j - start); // other scripts are matched as written
+        // Latin-1 symbols and typographic punctuation are dropped.
+    }
+}
+} // namespace
+
+std::string searchFold(const std::string &text) {
+    std::string out;
+    appendFold(out, text);
+    if (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+std::vector<size_t> searchLibrary(const std::vector<LibraryEntry> &entries, const std::string &query) {
+    std::vector<std::string> words;
+    std::istringstream in(searchFold(query));
+    for (std::string w; in >> w;)
+        words.push_back(std::move(w));
+    std::vector<size_t> out;
+    out.reserve(entries.size());
+    std::string text; // reused, so a search over thousands of songs allocates little
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!words.empty()) {
+            const auto &e = entries[i];
+            text.clear();
+            appendFold(text, e.name);
+            text += ' ';
+            appendFold(text, e.artist);
+            text += ' ';
+            appendFold(text, e.album);
+            if (!std::all_of(words.begin(), words.end(),
+                             [&](const std::string &w) { return text.find(w) != std::string::npos; }))
+                continue;
+        }
+        out.push_back(i);
+    }
+    return out;
 }
 } // namespace fret

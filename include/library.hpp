@@ -39,4 +39,13 @@ std::vector<LibraryEntry> scanLibrary(const fs::path &root, const std::vector<Li
 std::vector<LibraryEntry> loadLibraryCache(const fs::path &file);
 // Throws when the file cannot be written.
 void saveLibraryCache(const fs::path &file, const std::vector<LibraryEntry> &entries);
+
+// Text as the song search compares it: lower case, accents dropped ("Mötley"
+// becomes "motley"), colour tags and punctuation removed ("AC/DC" becomes
+// "acdc", "Don't" becomes "dont") and runs of spaces made one.
+std::string searchFold(const std::string &text);
+// The songs a search finds, as positions in `entries`, in order: those whose
+// title, artist or album holds every word of `query`, in any order, ignoring
+// case, accents and punctuation. A query with no words finds every song.
+std::vector<size_t> searchLibrary(const std::vector<LibraryEntry> &entries, const std::string &query);
 } // namespace fret
