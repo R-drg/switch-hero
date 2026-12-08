@@ -275,6 +275,52 @@ int main(int argc, char **argv) {
             fs::remove_all(dir);
         }
         {
+            // The Big Rock Ending: notes 120-124 on the part, from [coda] when
+            // the chart has one, even when EVENTS comes after the part.
+            auto vlq = [](uint32_t v) {
+                std::string out(1, char(v & 127));
+                while (v >>= 7)
+                    out.insert(out.begin(), char((v & 127) | 128));
+                return out;
+            };
+            auto meta = [&](uint32_t delta, int type, const std::string &text) {
+                return vlq(delta) + char(0xff) + char(type) + vlq(uint32_t(text.size())) + text;
+            };
+            auto note = [&](uint32_t delta, bool on, int pitch) {
+                return vlq(delta) + char(on ? 0x90 : 0x80) + char(pitch) + char(on ? 100 : 0);
+            };
+            auto track = [](const std::string &events) {
+                const std::string body = events + std::string("\x00\xff\x2f\x00", 4);
+                const uint32_t n = uint32_t(body.size());
+                return std::string("MTrk") + char(n >> 24) + char(n >> 16) + char(n >> 8) + char(n) + body;
+            };
+            std::string lanes = note(0, true, 96) + note(96, false, 96) + note(864, true, 120);
+            for (int p = 121; p <= 124; ++p)
+                lanes += note(0, true, p);
+            lanes += note(960, false, 120);
+            for (int p = 121; p <= 124; ++p)
+                lanes += note(0, false, p);
+            const std::string guitar = meta(0, 3, "PART GUITAR") + lanes;
+            const fs::path dir = root / "bre-test";
+            auto load = [&](const std::string &events) {
+                fs::remove_all(dir);
+                fs::create_directories(dir);
+                std::ofstream(dir / "song.ogg") << "x";
+                std::ofstream(dir / "notes.mid", std::ios::binary)
+                    << std::string("MThd\x00\x00\x00\x06\x00\x01\x00\x03\x00\xc0", 14) +
+                           track(meta(0, 0x51, std::string("\x07\xa1\x20", 3))) + track(guitar) + track(events);
+                return loadSong(dir);
+            };
+            auto coda = load(meta(0, 3, "EVENTS") + meta(0, 1, "[prc_verse_1]") + meta(1056, 1, "[coda]"));
+            check(coda.tracks.size() == 1 && coda.tracks[0].bre.start == 1056 && coda.tracks[0].bre.end == 1920,
+                  "the Big Rock Ending runs from [coda] to the end of its lanes");
+            check(coda.sections.size() == 1 && coda.sections[0].name == "Verse 1", "[coda] is not a section");
+            auto lanesOnly = load(meta(0, 3, "EVENTS") + meta(0, 1, "[prc_verse_1]"));
+            check(lanesOnly.tracks[0].bre.start == 960 && lanesOnly.tracks[0].bre.end == 1920,
+                  "without [coda], the Big Rock Ending is its lanes");
+            fs::remove_all(dir);
+        }
+        {
             // The walk: a folder that cannot be read is skipped, not the end of
             // the walk, and a "file" named like a song folder (how the console
             // shows a folder with the archive bit set) is listed with the fix.
