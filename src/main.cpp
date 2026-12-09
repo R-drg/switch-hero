@@ -128,10 +128,11 @@ struct Settings {
     bool backgroundVideo = false;
     bool lyrics = true; // the sung line over the far end of the highway, for songs that chart one
     // Vocals: how late the microphone hears the singer (calibrated like the
-    // audio offset), how quiet a voice still counts (0 low to 2 high), and
-    // which input.
+    // audio offset), how quiet a voice still counts (0 low to 2 high), how
+    // loud the song's own singer stays while you sing (0 off, 1 quiet,
+    // 2 full; only songs with a separate vocals stem), and which input.
     double micMs = 0;
-    int micSensitivity = 1;
+    int micSensitivity = 1, originalVocals = 2;
     std::string micDevice;
     float micGate() const {
         static constexpr float gates[3] = {-48, -55, -62};
@@ -210,6 +211,8 @@ struct Settings {
                 micMs = std::clamp(v, -500.0, 500.0);
             if (k == "mic_sensitivity")
                 micSensitivity = whole(v, 0, 2);
+            if (k == "original_vocals")
+                originalVocals = whole(v, 0, 2);
             if (k == "difficulty")
                 difficulty = whole(v, 0, 3);
             // Checked as a whole below: a damaged layout goes back to its default.
@@ -241,7 +244,8 @@ struct Settings {
           << "\nsort_mode " << sortMode << "\nhit_window " << hitWindow << "\nmusic_volume " << musicVolume
           << "\nsfx_volume " << sfxVolume << "\nhighway " << highway << "\npalette " << palette << "\nrumble " << rumble
           << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << "\nlyrics " << lyrics
-          << "\nmic_ms " << micMs << "\nmic_sensitivity " << micSensitivity << '\n';
+          << "\nmic_ms " << micMs << "\nmic_sensitivity " << micSensitivity << "\noriginal_vocals " << originalVocals
+          << '\n';
         if (!micDevice.empty())
             f << "mic_device " << micDevice << '\n';
         if (language >= 0)
@@ -1305,7 +1309,7 @@ void menu(float cx, float y, float spacing, const std::vector<std::string> &item
 
 // The options screens: a short list of categories, each opening its own page,
 // so every setting sits under a name that says what it is for.
-enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage, MicCheck, MicCalibrate, MicDelay, MicSensitivity, Microphone };
+enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage, MicCheck, MicCalibrate, MicDelay, MicSensitivity, OriginalVocals, Microphone };
 struct OptionRow {
     Opt id;
     int fret = 0;
@@ -1320,9 +1324,14 @@ const std::array<std::pair<const char *, const char *>, 7> optionPages = {
     {"AUDIO / VIDEO SYNC", "calibrate if notes feel early or late"},
     {"CONTROLS", "fret buttons and controller test"},
     {"CUSTOMIZE", "highway and note colors"},
-    {"VOCALS", "microphone check and mic delay"},
+    {"VOCALS", "microphone check, mic delay and karaoke"},
     {"LANGUAGE", "English or Portuguese"}};
 constexpr int CustomizePage = 4, VocalsPage = 5, LanguagePage = 6;
+// The original vocals while you sing: off, quiet or full (Settings::originalVocals).
+float originalVocalsGain(int setting) {
+    static constexpr float gains[3] = {0, .25f, 1};
+    return gains[std::clamp(setting, 0, 2)];
+}
 std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset) {
     const std::string a = acceptGlyph(s.wiiGuitar);
     auto ms = [](double v) { return (v > 0 ? "+" : "") + std::to_string(int(v)) + " ms"; };
@@ -1407,6 +1416,11 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
         static const char *const sensitivity[] = {"LOW", "NORMAL", "HIGH"};
         rows.push_back({Opt::MicSensitivity, 0, tr("Mic sensitivity"), tr(sensitivity[s.micSensitivity]),
                         tr("How quiet a voice still counts. Raise it for a quiet mic, lower it if noise scores."), true});
+        static const char *const original[] = {"OFF", "QUIET", "FULL"};
+        rows.push_back({Opt::OriginalVocals, 0, tr("Original vocals"), tr(original[s.originalVocals]),
+                        tr("The song's own singer while you sing. Needs songs with a separate vocals track "
+                           "(vocals.ogg); with the voice mixed into the song it changes nothing."),
+                        true});
 #ifdef __SWITCH__
         rows.push_back({Opt::Microphone, 0, tr("Microphone"), tr("CONSOLE INPUT"),
                         tr("The console's audio input: a headset on the headphone jack."), false});
@@ -2431,6 +2445,8 @@ int main(int argc, char **argv) {
                 }
                 multi.reset(); // single player owns the screen again
                 newRun();
+                // Karaoke: the song's own singer, turned down while you sing.
+                audio.setVocalsGain(singPart >= 0 ? originalVocalsGain(settings.originalVocals) : 1);
                 openVideo();
                 previewActive = false, previewFolder.clear(); // load() replaced the preview
                 settings.lastSong = song->folder.filename().string();
@@ -2625,6 +2641,7 @@ int main(int argc, char **argv) {
                     multi->addSinger(*song, sung, micSeatDiff);
                     multi->singers.back().gate = settings.micGate();
                 }
+                audio.setVocalsGain(sung >= 0 ? originalVocalsGain(settings.originalVocals) : 1);
                 vocal.reset();
                 lobbySeats = whose;
                 openVideo();
@@ -3915,6 +3932,12 @@ int main(int argc, char **argv) {
                             settings.micSensitivity = (settings.micSensitivity + 1) % 3;
                         else if (delta)
                             settings.micSensitivity = std::clamp(settings.micSensitivity + delta, 0, 2);
+                        break;
+                    case Opt::OriginalVocals:
+                        if (accept)
+                            settings.originalVocals = (settings.originalVocals + 2) % 3;
+                        else if (delta)
+                            settings.originalVocals = std::clamp(settings.originalVocals + delta, 0, 2);
                         break;
                     case Opt::Microphone:
 #ifndef __SWITCH__

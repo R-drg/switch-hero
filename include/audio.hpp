@@ -46,8 +46,8 @@ class Audio {
     mutable std::mutex streamMutex, errorMutex;
     std::atomic<bool> paused{true}, failed{false}, duckGuitar{false}, silent{false};
     // songGain fades the song channel (previews); the volumes are the player's.
-    std::atomic<float> songGain{1}, musicVolume{1}, sfxVolume{1};
-    bool guitarStem = false;
+    std::atomic<float> songGain{1}, musicVolume{1}, sfxVolume{1}, vocalsGain{1};
+    bool guitarStem = false, vocalStem = false;
     std::string failure;
     double leadIn = 2.0, totalDuration = 0;
     // Where in the song the streams started: position() counts from here.
@@ -101,6 +101,11 @@ class Audio {
     // original games do. No effect unless the song ships a separate guitar stem.
     void muteGuitar(bool value) { duckGuitar = value && guitarStem; }
     bool hasGuitarStem() const { return guitarStem; }
+    // Karaoke: the level of the song's own vocals stems (vocals.ogg,
+    // vocals_1.ogg...), 0 to 1, while someone sings. Songs whose voice is mixed
+    // into the backing track have nothing to turn down.
+    void setVocalsGain(float gain) { vocalsGain = gain; }
+    bool hasVocalStem() const { return vocalStem; }
     double position() const;
     bool isPaused() const { return paused; }
     std::string error() const;
