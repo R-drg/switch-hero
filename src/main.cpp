@@ -4531,7 +4531,9 @@ int main(int argc, char **argv) {
                         audio.playSfx(Sfx::Back);
                         screen = Screen::Settings;
                     } else if (calibratingMic) {
-                        // The mic's taps are claps it hears, timed as a song would time them.
+                        // The mic's taps are claps it hears, timed as a song would time
+                        // them. (A file feeding the mic on desktop keeps to the clicks.)
+                        mic.align(time);
                         for (const auto &f : micFrames)
                             if (f.onset && !calibration.done() && calibration.tap(micTime(f.time, time, false)) &&
                                 calibration.done()) {
@@ -7699,9 +7701,12 @@ int main(int argc, char **argv) {
                     // of a title, SWITCH_HERO_PART=Vocals|Harmony 1..3, SWITCH_HERO_DIFF=0..3,
                     // SWITCH_HERO_AT=seconds into the song. The run's tallies are printed
                     // when it ends; SWITCH_HERO_RESULT=1 takes the screenshot of the results. Frames run at about 60 a second, so the file feed
-                    // keeps pace with them. SWITCH_HERO_OPEN=miccheck opens the mic check.
+                    // keeps pace with them. SWITCH_HERO_OPEN=miccheck opens the mic check, and
+                    // with SWITCH_HERO_CALIBRATE=1 the mic calibration.
                     SDL_Delay(15);
-                    if (frames == 0 && o == "miccheck") {
+                    if (frames == 0 && o == "miccheck" && std::getenv("SWITCH_HERO_CALIBRATE")) {
+                        startCalibration(false, true);
+                    } else if (frames == 0 && o == "miccheck") {
                         micCheckReturn = Screen::Settings;
                         screen = Screen::MicCheck;
                     } else if (frames == 0) {
