@@ -21,7 +21,7 @@ if(SWITCH_HERO_BUILD_GAME)
     target_link_libraries(fret_sdl INTERFACE ${SDL2_LIBRARY})
     set(FRET_SDL_TARGET fret_sdl)
   endif()
-  add_executable(switch-hero src/main.cpp src/audio.cpp src/look.cpp src/stage.cpp src/downloader.cpp src/video.cpp src/ftp.cpp)
+  add_executable(switch-hero src/main.cpp src/audio.cpp src/mic.cpp src/look.cpp src/stage.cpp src/downloader.cpp src/video.cpp src/ftp.cpp)
   # Background videos (a song's video.webm) need FFmpeg. The console build
   # always has it from devkitPro's portlibs; a desktop build without its
   # development files still builds, with the option shown as unavailable.
