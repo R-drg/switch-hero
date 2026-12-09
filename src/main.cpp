@@ -1418,8 +1418,7 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
                         tr("How quiet a voice still counts. Raise it for a quiet mic, lower it if noise scores."), true});
         static const char *const original[] = {"OFF", "QUIET", "FULL"};
         rows.push_back({Opt::OriginalVocals, 0, tr("Original vocals"), tr(original[s.originalVocals]),
-                        tr("The song's own singer while you sing. Needs songs with a separate vocals track "
-                           "(vocals.ogg); with the voice mixed into the song it changes nothing."),
+                        tr("The original singer while you sing. Works only on songs with a separate vocals track (vocals.ogg)."),
                         true});
 #ifdef __SWITCH__
         rows.push_back({Opt::Microphone, 0, tr("Microphone"), tr("CONSOLE INPUT"),
@@ -6096,9 +6095,11 @@ int main(int argc, char **argv) {
                 {
                     int octave = 0;
                     const char *name = heard ? noteName(micPitch, octave) : nullptr;
-                    auto big = stencil(110, heard ? ink::acid : ink::faint, heard ? SDL_Color{80, 150, 30, 255} : ink::faint);
-                    big.align = Align::Center;
-                    text(280, 290, heard ? std::string(name) + std::to_string(octave) : std::string("--"), big);
+                    if (heard) {
+                        auto big = stencil(110, ink::acid, {80, 150, 30, 255});
+                        big.align = Align::Center;
+                        text(280, 290, std::string(name) + std::to_string(octave), big);
+                    }
                     auto hz = body(20, ink::dim);
                     hz.align = Align::Center;
                     char line[48];
@@ -7695,16 +7696,21 @@ int main(int argc, char **argv) {
                 }
                 if (o == "duel" && session && frames > 0)
                     session->meter = .7;
-                if (o == "vocals" || o == "miccheck") {
+                if (o == "vocals" || o == "miccheck" || o == "vocaloptions") {
                     // Vocals, for screenshots and play-throughs with a file as the mic
                     // (SWITCH_HERO_MIC_WAV): SWITCH_HERO_OPEN=vocals, SWITCH_HERO_SONG=part
                     // of a title, SWITCH_HERO_PART=Vocals|Harmony 1..3, SWITCH_HERO_DIFF=0..3,
                     // SWITCH_HERO_AT=seconds into the song. The run's tallies are printed
                     // when it ends; SWITCH_HERO_RESULT=1 takes the screenshot of the results. Frames run at about 60 a second, so the file feed
                     // keeps pace with them. SWITCH_HERO_OPEN=miccheck opens the mic check, and
-                    // with SWITCH_HERO_CALIBRATE=1 the mic calibration.
+                    // with SWITCH_HERO_CALIBRATE=1 the mic calibration; vocaloptions opens the
+                    // Vocals options page on SWITCH_HERO_ROW.
                     SDL_Delay(15);
-                    if (frames == 0 && o == "miccheck" && std::getenv("SWITCH_HERO_CALIBRATE")) {
+                    if (frames == 0 && o == "vocaloptions") {
+                        optionsReturn = Screen::Main, optionsPage = VocalsPage;
+                        settingRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 0;
+                        screen = Screen::Settings;
+                    } else if (frames == 0 && o == "miccheck" && std::getenv("SWITCH_HERO_CALIBRATE")) {
                         startCalibration(false, true);
                     } else if (frames == 0 && o == "miccheck") {
                         micCheckReturn = Screen::Settings;
