@@ -6551,6 +6551,8 @@ int main(int argc, char **argv) {
                     const auto &sg = multi->singers.front();
                     const int sungPart = int(sg.part - song->vocals.data());
                     const VocalSinger view{&sg, sungPart, ink::acid, &singerTrail};
+                    // The lane first: notes just past the line run on under the HUD.
+                    vocalLane.draw(160, 4, W - 160, 118, 58, time - settings.videoMs / 1000, ui, &view, 1);
                     rect(0, 0, 160, laneBand - 2, {6, 6, 10, 228});
                     text(12, 10, tr("MIC"), stencil(24, ink::chrome, ink::steel));
                     {
@@ -6566,7 +6568,6 @@ int main(int argc, char **argv) {
                     ledMeter(12, 144, 100, 9, 8, float(sg.power), sg.powerActive, ui);
                     rockMeter(132, 62, 12, 94, float(sg.meter), ui, sg.inRed());
                     text(12, 160, timeText(audio.position()) + " / " + timeText(audio.duration()), body(13, ink::faint));
-                    vocalLane.draw(160, 4, W - 160, 118, 58, time - settings.videoMs / 1000, ui, &view, 1);
                     if (multi->isOut(n)) {
                         rect(0, 0, W, laneBand, {0, 0, 0, 170});
                         auto o = stencil(70, {255, 90, 80, 255}, {120, 10, 10, 255});
