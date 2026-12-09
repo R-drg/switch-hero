@@ -1278,6 +1278,57 @@ void hints(const std::vector<std::pair<std::string, std::string>> &items, float 
         x += 34 + measure(label, Face::Body, 17) + 36;
     }
 }
+// A list that can hold more rows than its space: only the rows that fit are
+// drawn, in a window that follows the cursor. When everything fits it changes
+// nothing. One lives as long as its screen, so the window stays put while the
+// cursor moves inside it.
+struct ScrollList {
+    int top = 0, first = 0, last = 0, count = 0; // rows [first, last) of count show
+    // Rows `spacing` apart from `from`, each reaching `extent` below its own
+    // position, all ending above `limit`: how many of them fit.
+    static int fit(float from, float spacing, float extent, float limit) {
+        return std::max(1, int((limit - extent - from) / spacing) + 1);
+    }
+    // Moves the window as little as it can to keep the cursor in it, and the
+    // row beyond the cursor too when the window has room for it. A cursor that
+    // wraps from one end to the other takes the window with it.
+    void follow(int cursor, int rows, int fits) {
+        count = rows;
+        if (rows <= fits) {
+            top = first = 0, last = rows;
+            return;
+        }
+        const int margin = fits >= 4 ? 1 : 0;
+        top = std::clamp(top, cursor + margin + 1 - fits, cursor - margin);
+        top = std::clamp(top, 0, rows - fits);
+        first = top, last = top + fits;
+    }
+};
+// Where a list runs on past its window: a shadow over the edge and a small
+// chevron with how many rows are hidden, above (top) and below (bottom).
+void scrollMarks(const ScrollList &list, float x, float w, float top, float bottom, double ui) {
+    const float cx = x + w / 2, bob = 2 * std::sin(float(ui) * 4);
+    char more[16];
+    auto mark = [&](float edge, float dir, int hidden) {
+        // The shadow deepens towards the edge, as if the rows ran under it.
+        const float inner = edge + dir * 30;
+        const SDL_Color dark{0, 0, 0, 170}, clear{0, 0, 0, 0};
+        if (dir > 0)
+            quad({x, edge}, {x + w, edge}, {x + w, inner}, {x, inner}, dark, dark, clear, clear);
+        else
+            quad({x, inner}, {x + w, inner}, {x + w, edge}, {x, edge}, clear, clear, dark, dark);
+        const float tip = edge + dir * (3 - bob), base = tip + dir * 11;
+        glow(cx, tip + dir * 5, 60, 30, alpha(ink::acid, .4f));
+        thickLine(cx - 14, base, cx, tip, 4, ink::acid);
+        thickLine(cx, tip, cx + 14, base, 4, ink::acid);
+        std::snprintf(more, sizeof more, "+%d", hidden);
+        text(cx + 22, std::min(tip, base) - 4, more, body(17, ink::acid));
+    };
+    if (list.first > 0)
+        mark(top, 1, list.first);
+    if (list.last < list.count)
+        mark(bottom, -1, list.count - list.last);
+}
 // A vertical menu. The selected item is written in Sharpie on a strip of
 // tape; the rest are stamped in chrome, dimmed when they cannot be picked.
 void menu(float cx, float y, float spacing, const std::vector<std::string> &items, int selected, double ui,
@@ -1940,6 +1991,9 @@ int main(int argc, char **argv) {
         int countdownShown = 0;
         // Where the options and download screens hand back to.
         Screen optionsReturn = Screen::Main, downloadReturn = Screen::Main, micCheckReturn = Screen::Settings;
+        // The windows of the lists that can outgrow their plates: the options
+        // categories, an options page, and the instruments of a song.
+        ScrollList optionsScroll, pageScroll, partScroll;
         // Song setup, as Guitar Hero asks it: which part, then how hard.
         std::vector<std::string> parts;
         int selectStep = 1, partRow = 0, diffRow = 3;
@@ -5087,9 +5141,12 @@ int main(int argc, char **argv) {
                 };
                 const char *const *letters = difficultyLetters();
                 if (askingPart) {
+                    // A song with more parts than the plate holds (guitars, keys,
+                    // vocals and three harmonies) scrolls.
                     const float spacing = parts.size() > 4 ? 88 : 100;
-                    for (int i = 0; i < int(parts.size()); ++i) {
-                        const float cy = 214 + i * spacing;
+                    partScroll.follow(partRow, int(parts.size()), ScrollList::fit(214, spacing, 40, 622));
+                    for (int i = partScroll.first; i < partScroll.last; ++i) {
+                        const float cy = 214 + float(i - partScroll.first) * spacing;
                         const bool on = i == partRow;
                         row(cy, on, true, tr(parts[size_t(i)]), i);
                         for (int d = 0; d < 4; ++d) {
@@ -5102,6 +5159,7 @@ int main(int argc, char **argv) {
                             text(lx, cy - 9, letters[d], l);
                         }
                     }
+                    scrollMarks(partScroll, 610, 600, 156, 624, ui);
                 } else {
                     const int sung = vocalPart(selectedPart());
                     for (int d = 0; d < 4; ++d) {
@@ -5683,27 +5741,39 @@ int main(int argc, char **argv) {
                     }
                 };
                 std::string help;
+                // Rows end above the help line; a longer list scrolls.
+                constexpr float listTop = 170, listBottom = 562;
                 if (optionsPage < 0) {
-                    for (int i = 0; i <= int(optionPages.size()); ++i) {
-                        const bool back = i == int(optionPages.size());
-                        optionRow(196 + i * 54, i == optionsTop, tr(back ? "BACK" : optionPages[size_t(i)].first), "",
+                    const int count = int(optionPages.size()) + 1; // the pages, then Back
+                    optionsScroll.follow(optionsTop, count, ScrollList::fit(196, 54, 40, listBottom));
+                    for (int i = optionsScroll.first; i < optionsScroll.last; ++i) {
+                        const bool back = i == count - 1;
+                        optionRow(196 + float(i - optionsScroll.first) * 54, i == optionsTop,
+                                  tr(back ? "BACK" : optionPages[size_t(i)].first), "",
                                   back ? "" : tr(optionPages[size_t(i)].second), false);
                     }
+                    scrollMarks(optionsScroll, 80, 1120, listTop, listBottom, ui);
                     help = tr(optionsTop < int(optionPages.size()) ? "Options save when you leave this screen."
                                                                    : "Save and go back.");
                 } else {
                     const auto rows = optionRows(optionsPage, settings, confirmReset);
-                    // Controls has nine rows: they close up to stay above the help line.
-                    const float spacing = rows.size() > 8 ? 41 : rows.size() > 6 ? 50 : rows.size() > 5 ? 56 : 70;
+                    // Eight or nine rows (Controls has nine) close up to stay above the
+                    // help line; more than that scroll.
+                    const float spacing = rows.size() > 7 ? 41 : rows.size() > 6 ? 50 : rows.size() > 5 ? 56 : 70;
                     rowBand = std::min(50.0f, spacing);
                     const bool customizing = optionsPage == CustomizePage;
-                    for (int i = 0; i < int(rows.size()); ++i) {
+                    const float edge = customizing ? 700 : 1200;
+                    pageScroll.follow(settingRow, int(rows.size()),
+                                      ScrollList::fit(192, spacing, 15 + rowBand / 2, listBottom));
+                    for (int i = pageScroll.first; i < pageScroll.last; ++i) {
                         const auto &r = rows[size_t(i)];
                         const bool on = i == settingRow;
                         const bool waiting = r.id == Opt::Fret && remapping == r.fret;
-                        optionRow(192 + i * spacing, on, r.label, waiting ? tr("PRESS A BUTTON...") : r.value, r.note,
-                                  r.adjust, waiting ? "" : r.glyph, customizing ? 700 : 1200);
+                        optionRow(192 + float(i - pageScroll.first) * spacing, on, r.label,
+                                  waiting ? tr("PRESS A BUTTON...") : r.value, r.note, r.adjust, waiting ? "" : r.glyph,
+                                  edge);
                     }
+                    scrollMarks(pageScroll, 80, edge - 80, listTop, listBottom, ui);
                     if (customizing && !diagnostics) {
                         // Autoplay: frets go down as notes reach the line and stay
                         // down through sustains; the chart restarts every loop.
@@ -7697,7 +7767,7 @@ int main(int argc, char **argv) {
                 }
                 if (o == "duel" && session && frames > 0)
                     session->meter = .7;
-                if (o == "vocals" || o == "miccheck" || o == "vocaloptions") {
+                if (o == "vocals" || o == "miccheck" || o == "vocaloptions" || o == "select") {
                     // Vocals, for screenshots and play-throughs with a file as the mic
                     // (SWITCH_HERO_MIC_WAV): SWITCH_HERO_OPEN=vocals, SWITCH_HERO_SONG=part
                     // of a title, SWITCH_HERO_PART=Vocals|Harmony 1..3, SWITCH_HERO_DIFF=0..3,
@@ -7705,12 +7775,25 @@ int main(int argc, char **argv) {
                     // when it ends; SWITCH_HERO_RESULT=1 takes the screenshot of the results. Frames run at about 60 a second, so the file feed
                     // keeps pace with them. SWITCH_HERO_OPEN=miccheck opens the mic check, and
                     // with SWITCH_HERO_CALIBRATE=1 the mic calibration; vocaloptions opens the
-                    // Vocals options page on SWITCH_HERO_ROW.
+                    // options page SWITCH_HERO_PAGE (the Vocals page, or -1 for the list of
+                    // pages) on SWITCH_HERO_ROW; select opens SWITCH_HERO_SONG's instruments on
+                    // SWITCH_HERO_ROW.
                     SDL_Delay(15);
+                    const int row = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 0;
                     if (frames == 0 && o == "vocaloptions") {
-                        optionsReturn = Screen::Main, optionsPage = VocalsPage;
-                        settingRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 0;
+                        optionsReturn = Screen::Main;
+                        optionsPage = std::getenv("SWITCH_HERO_PAGE") ? std::atoi(std::getenv("SWITCH_HERO_PAGE")) : VocalsPage;
+                        (optionsPage < 0 ? optionsTop : settingRow) = row;
                         screen = Screen::Settings;
+                    } else if (frames == 0 && o == "select") {
+                        const std::string want = std::getenv("SWITCH_HERO_SONG") ? std::getenv("SWITCH_HERO_SONG") : "";
+                        for (const auto &e : entries)
+                            if (!want.empty() && e.name.find(want) != std::string::npos)
+                                song = std::make_unique<Song>(loadSong(e.folder));
+                        if (song) {
+                            openSelect(true);
+                            selectStep = 0, partRow = std::clamp(row, 0, int(parts.size()) - 1);
+                        }
                     } else if (frames == 0 && o == "miccheck" && std::getenv("SWITCH_HERO_CALIBRATE")) {
                         startCalibration(false, true);
                     } else if (frames == 0 && o == "miccheck") {

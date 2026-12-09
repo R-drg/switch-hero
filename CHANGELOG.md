@@ -23,6 +23,13 @@
 - On a Switch the console's audio input is used (a headset on the headphone
   jack); USB microphones are not supported yet. A chart with only vocals now
   loads, and the download screen lists vocals as a part to sing.
+
+### Layout
+- Lists that outgrow their plates now scroll instead of running into the text
+  below them: the options pages and their categories (Back no longer covers the
+  help line), and the instrument list of a song with many parts (guitars, keys,
+  vocals and three harmonies). The cursor stays in view, an arrow with a count
+  marks the rows above or below, and short lists look as they did.
 - Lyrics: a syllable charted with its dash before a marker, as spoken words
   often are (`gui-#`), now joins the next one instead of showing the dash.
 
