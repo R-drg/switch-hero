@@ -1184,15 +1184,16 @@ void blitRotated(SDL_Texture *t, float cx, float cy, float w, float h, float ang
 } // namespace
 
 // ------------------------------------------------------------- split screen
-SDL_FRect paneRect(size_t player, size_t players) {
+SDL_FRect paneRect(size_t player, size_t players, float top) {
+    const float h = float(H) - top;
     if (players <= 1)
-        return {0, 0, float(W), float(H)};
+        return {0, top, float(W), h};
     if (players == 2)
         // Side by side. A highway is a tall shape, so splitting the width
         // suits it far better than stacking two 1280x360 letterbox slots.
-        return {float(player) * W / 2, 0, float(W) / 2, float(H)};
+        return {float(player) * W / 2, top, float(W) / 2, h};
     // Three or four share quadrants; with three, the fourth is left empty.
-    return {float(player % 2) * W / 2, float(player / 2) * H / 2, float(W) / 2, float(H) / 2};
+    return {float(player % 2) * W / 2, top + float(player / 2) * h / 2, float(W) / 2, h / 2};
 }
 
 void flush() { flushBatch(); }
@@ -1208,16 +1209,18 @@ void clearViewport() {
     SDL_RenderSetLogicalSize(renderer, W, H);
 }
 
-void setViewport(size_t player, size_t players) {
+void setViewport(size_t player, size_t players, float top) {
     clearViewport(); // flushes, then starts from a known full-screen scale
     float baseScale = 1, ignored = 1;
     SDL_RenderGetScale(renderer, &baseScale, &ignored);
     if (!(baseScale > 0))
         baseScale = 1;
-    const SDL_FRect pane = paneRect(player, players);
-    // Fit 1280x720 inside the pane without distorting it, then centre it.
+    const SDL_FRect pane = paneRect(player, players, top);
+    // Fit 1280x720 inside the pane without distorting it, then centre it;
+    // under a band across the top, against the top, so the room left over
+    // gathers at the bottom.
     const float s = std::min(pane.w / W, pane.h / H);
-    const float ox = pane.x + (pane.w - W * s) / 2, oy = pane.y + (pane.h - H * s) / 2;
+    const float ox = pane.x + (pane.w - W * s) / 2, oy = top > 0 ? pane.y : pane.y + (pane.h - H * s) / 2;
     SDL_RenderSetScale(renderer, baseScale * s, baseScale * s);
     // Viewport units are pre-scale, so the offset divides by the same scale.
     const SDL_Rect vp{int(std::lround(ox / s)), int(std::lround(oy / s)), W, H};
