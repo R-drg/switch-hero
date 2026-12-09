@@ -23,6 +23,8 @@
 - On a Switch the console's audio input is used (a headset on the headphone
   jack); USB microphones are not supported yet. A chart with only vocals now
   loads, and the download screen lists vocals as a part to sing.
+- Lyrics: a syllable charted with its dash before a marker, as spoken words
+  often are (`gui-#`), now joins the next one instead of showing the dash.
 
 ## 0.4.1
 

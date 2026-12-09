@@ -231,7 +231,14 @@ std::string cleanSyllable(const std::string &raw, bool &joinNext) {
     if (t == "+")
         return {}; // a pitch slide on the syllable before
     // Trailing "-" carries the word into the next syllable; "=" does too but
-    // shows a real hyphen. The rest are pitch and style markers to drop.
+    // shows a real hyphen. The rest are pitch and style markers to drop; they
+    // can follow the dash ("gui-#" is a spoken "gui" joined to what follows).
+    const auto marker = [](char c) { return c == '#' || c == '^' || c == '*' || c == '%' || c == '$' || c == '/' || c == '"'; };
+    size_t end = t.size();
+    while (end > 0 && marker(t[end - 1]))
+        --end;
+    if (end > 0 && (t[end - 1] == '-' || t[end - 1] == '='))
+        t.erase(end);
     if (!t.empty() && t.back() == '-')
         joinNext = true, t.pop_back();
     else if (!t.empty() && t.back() == '=')
