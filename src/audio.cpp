@@ -362,7 +362,7 @@ struct Audio::Stream {
     size_t available = 0, cursor = 0;
     std::array<float, 2> a{}, b{};
     float gain = 1;
-    bool guitar = false;
+    bool guitar = false, vocals = false;
     double phase = 0;
     bool primed = false, ended = false;
     explicit Stream(const fs::path &p) : Stream(openDecoder(p)) {}
@@ -965,7 +965,7 @@ void Audio::playPrepared(std::shared_ptr<Prepared> prepared) {
     }
     leadIn = 0, base = 0;
     totalDuration = prepared->duration;
-    guitarStem = false, duckGuitar = false, silent = false;
+    guitarStem = vocalStem = false, duckGuitar = false, silent = false;
     for (auto &stream : prepared->streams)
         stream->gain = songGain * musicVolume; // start at the level it will ramp to
     {
@@ -992,6 +992,7 @@ void Audio::loadStreams(const Song &song, double lead, double startSeconds, bool
     totalDuration = song.duration + song.offset + 2;
     std::vector<std::unique_ptr<Stream>> loaded;
     bool anyGuitar = false;
+    vocalStem = false;
     // Stems a loader thread already opened (and seeked) stand in for opening
     // them here, which on a slow card is what used to freeze the screen.
     const bool opened = ready && ready->streams.size() == song.audio.size();
@@ -1007,10 +1008,13 @@ void Audio::loadStreams(const Song &song, double lead, double startSeconds, bool
         // muted on its own when the rock meter bottoms out.
         stream->guitar = lower(p.filename().string()).rfind("guitar", 0) == 0;
         anyGuitar = anyGuitar || stream->guitar;
+        stream->vocals = lower(p.filename().string()).rfind("vocals", 0) == 0;
+        vocalStem = vocalStem || stream->vocals;
         loaded.push_back(std::move(stream));
     }
     // Never mute a single-stem song: that would silence the whole track.
     guitarStem = anyGuitar && loaded.size() > 1;
+    vocalStem = vocalStem && loaded.size() > 1;
     duckGuitar = false;
     silent = false;
     {
@@ -1074,7 +1078,7 @@ void Audio::loadClicks(double bpm) {
     leadIn = 1, base = 0;
     totalDuration = 1e9;
     songGain = 1;
-    guitarStem = false;
+    guitarStem = vocalStem = false;
     duckGuitar = false;
     silent = false;
     {
@@ -1110,7 +1114,8 @@ bool Audio::renderSong(float *out, size_t frames) {
     const float level = songGain * musicVolume;
     if (silence < frames)
         for (auto &stream : streams)
-            stream->mix(out + silence * 2, frames - silence, silent || (stream->guitar && duckGuitar) ? 0.0f : level);
+            stream->mix(out + silence * 2, frames - silence,
+                        silent || (stream->guitar && duckGuitar) ? 0.0f : stream->vocals ? level * vocalsGain : level);
     // Preserve stem balance; clamp only overshoots of full-scale mixes.
     for (size_t i = 0; i < frames * 2; ++i)
         out[i] = std::isfinite(out[i]) ? std::clamp(out[i], -1.0f, 1.0f) : 0.0f;
