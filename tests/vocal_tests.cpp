@@ -1,0 +1,178 @@
+// Vocals: the chart read from PART VOCALS and HARM1-3.
+#include "vocals.hpp"
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+using namespace fret;
+int checks = 0;
+void check(bool value, const char *message) {
+    ++checks;
+    if (!value)
+        throw std::runtime_error(message);
+}
+void near(double a, double b, double tolerance, const char *message) { check(std::abs(a - b) <= tolerance, message); }
+
+namespace {
+// A MIDI file, built from events at absolute ticks.
+struct Track {
+    std::vector<std::pair<uint32_t, std::string>> events;
+    void meta(uint32_t tick, int type, const std::string &text) {
+        std::string e(1, char(0xff));
+        e += char(type);
+        e += vlq(uint32_t(text.size())) + text;
+        events.push_back({tick, e});
+    }
+    void note(uint32_t start, uint32_t end, int pitch, const std::string &lyric = "") {
+        events.push_back({start, std::string{char(0x90), char(pitch), char(100)}});
+        events.push_back({end, std::string{char(0x80), char(pitch), char(0)}});
+        if (!lyric.empty())
+            meta(start, 5, lyric);
+    }
+    static std::string vlq(uint32_t v) {
+        std::string out(1, char(v & 127));
+        while (v >>= 7)
+            out.insert(out.begin(), char((v & 127) | 128));
+        return out;
+    }
+    std::string bytes() const {
+        auto sorted = events;
+        // Note-offs before note-ons on the same tick, as MIDI writers do.
+        std::stable_sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) {
+            if (a.first != b.first)
+                return a.first < b.first;
+            return (uint8_t(a.second[0]) == 0x80) > (uint8_t(b.second[0]) == 0x80);
+        });
+        std::string body;
+        uint32_t previous = 0;
+        for (const auto &[tick, e] : sorted)
+            body += vlq(tick - previous) + e, previous = tick;
+        body += std::string("\x00\xff\x2f\x00", 4);
+        const uint32_t n = uint32_t(body.size());
+        return std::string("MTrk") + char(n >> 24) + char(n >> 16) + char(n >> 8) + char(n) + body;
+    }
+};
+// 120 BPM at 480 ticks a beat: 960 ticks a second.
+std::string chartFile() {
+    Track tempo;
+    tempo.meta(0, 0x51, std::string("\x07\xa1\x20", 3));
+    Track lead;
+    lead.meta(0, 3, "PART VOCALS");
+    // Phrase 0, marked twice (105 and 106) the way old charts do: words
+    // joined by "-" and "=", and a slide straight off "world".
+    lead.note(480, 2400, 105), lead.note(480, 2000, 106);
+    lead.note(480, 720, 60, "Hel-"), lead.note(720, 960, 62, "lo"), lead.note(1000, 1440, 64, "world");
+    lead.note(1440, 1680, 67, "+"), lead.note(1800, 2200, 65, "well="), lead.note(2200, 2380, 65, "done");
+    // Phrase 1, overdrive: a talkie, then a line break (lyric shift), and a
+    // slide across a gap.
+    lead.note(2880, 4800, 105), lead.note(2880, 4800, 116), lead.note(3400, 3420, 1);
+    lead.note(2880, 3360, 57, "talk#"), lead.note(3400, 3840, 59, "sing"), lead.note(3900, 4400, 52, "+");
+    // Phrase 2, overdrive, after a range shift.
+    lead.note(5280, 5520, 0);
+    lead.note(5280, 7200, 105), lead.note(5280, 7200, 116);
+    lead.note(5280, 5760, 69, "la"), lead.note(5760, 6240, 71, "la"), lead.note(6300, 7000, 72, "end");
+    // Phrase 3: percussion only, with one hidden hit.
+    lead.note(7680, 9600, 105);
+    for (uint32_t t : {7680u, 8160u, 8640u, 9120u})
+        lead.note(t, t + 60, 96);
+    lead.note(7920, 7980, 97);
+    // Phrase 4, after a gap long enough to deploy overdrive in.
+    lead.note(10080, 12000, 105);
+    lead.note(10080, 11040, 64, "long"), lead.note(11040, 11900, 60, "note");
+    lead.meta(9700, 1, "[idle]");
+
+    Track h1, h2, h3;
+    h1.meta(0, 3, "HARM1");
+    h1.note(480, 2400, 105), h1.note(2880, 4800, 105), h1.note(2880, 4800, 116);
+    h1.note(480, 960, 60, "Ah"), h1.note(2880, 3840, 59, "Oh");
+    h2.meta(0, 3, "HARM2");
+    h2.note(480, 2400, 105);
+    h2.note(480, 960, 64, "Ah"), h2.note(1000, 1440, 67, "+$"), h2.note(1800, 2200, 64, "ooh$");
+    h3.meta(0, 3, "HARM3");
+    h3.note(2880, 3840, 52, "Mm");
+    const std::string tracks = tempo.bytes() + lead.bytes() + h1.bytes() + h2.bytes() + h3.bytes();
+    return std::string("MThd\x00\x00\x00\x06\x00\x01\x00\x05\x01\xe0", 14) + tracks;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    try {
+        if (argc != 2)
+            throw std::runtime_error("scratch folder required");
+        const fs::path dir = fs::path(argv[1]) / "vocals-song";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        std::ofstream(dir / "song.ogg") << "x";
+        std::ofstream(dir / "notes.mid", std::ios::binary) << chartFile();
+        // A chart with only vocals is still a song.
+        const Song song = loadSong(dir);
+        check(song.tracks.empty() && hasVocals(song) && hasHarmonies(song), "a vocals-only chart loads");
+
+        // ---------------------------------------------------------- the chart
+        const auto &lead = song.vocals[LeadVocals];
+        check(lead.notes.size() == 14, "pitched notes, without markers or percussion");
+        check(lead.phrases.size() == 5, "phrases 105 and 106 merge where they overlap");
+        near(lead.phrases[0].time, .5, 1e-9, "phrase start in seconds");
+        near(lead.phrases[0].endTime, 2.5, 1e-9, "the longer of two overlapping markers wins");
+        check(!lead.phrases[0].overdrive && lead.phrases[1].overdrive && lead.phrases[2].overdrive,
+              "note 116 marks overdrive phrases");
+        const auto &talk = lead.notes[6];
+        check(talk.talkie && !talk.lenient && talk.lyric == "talk", "a # lyric is a talkie");
+        const auto &adjacent = lead.notes[3], &gapped = lead.notes[8];
+        check(adjacent.slide && adjacent.lyric.empty() && gapped.slide, "a + lyric is a slide");
+        near(adjacent.glideFrom, 64, 1e-6, "a slide glides from the note before");
+        near(adjacent.glideStart, adjacent.time, 1e-9, "with no gap the glide starts on the note");
+        near(adjacent.glideEnd, adjacent.time + .075, 1e-9, "and takes a tenth of a second at most");
+        near(gapped.glideStart, lead.notes[7].end, 1e-9, "a gap before a slide is the glide");
+        near(gapped.glideEnd, gapped.time, 1e-9, "the glide ends where the note starts");
+        near(targetPitch(gapped, (gapped.glideStart + gapped.glideEnd) / 2), (59 + 52) / 2.0, 1e-4,
+             "halfway through a glide the target is halfway");
+        near(targetPitch(gapped, gapped.time + .1), 52, 1e-6, "after the glide the target is the note");
+        check(lead.notes[4].lyric == "well-" && lead.notes[4].joinNext, "= shows a hyphen and joins");
+        check(lead.percussion.size() == 5 && std::count_if(lead.percussion.begin(), lead.percussion.end(),
+                                                            [](const Percussion &p) { return p.scored; }) == 4,
+              "96 is scored percussion, 97 is not");
+        check(lead.percussion.front().phrase == 3, "percussion belongs to its phrase");
+        check(lead.rangeShifts.size() == 1, "note 0 is a range shift");
+        near(lead.rangeShifts[0].time, 5.5, 1e-9, "range shift time");
+        // Lines: phrases, split where note 1 shifts the lyrics.
+        check(lead.lines.size() == 5, "lines: phrases split at lyric shifts, none for percussion");
+        check(lead.lines[0].line() == "Hello world well-done" && lead.lines[1].line() == "talk" &&
+                  lead.lines[2].line() == "sing" && lead.lines[3].line() == "la la end",
+              "line text");
+        near(lead.lines[2].startTime, 3400 / 960.0, 1e-9, "a lyric shift starts a line");
+        // Harmonies score on HARM1's phrases; HARM3 has no markers and uses
+        // HARM2's lines, or its scoring phrase where those do not reach.
+        const auto &h2 = song.vocals[Harmony2], &h3 = song.vocals[Harmony3];
+        check(h2.phrases.size() == 2 && h3.phrases.size() == 2, "harmony parts share HARM1's phrases");
+        check(h3.phrases[1].overdrive && h3.notes[0].phrase == 1, "and its overdrive");
+        check(h2.notes[1].hidden && h2.lines.size() == 1 && h2.lines[0].line() == "Ah", "$ hides a lyric");
+        check(h3.lines.size() == 1 && h3.lines[0].line() == "Mm" && std::abs(h3.lines[0].startTime - 3) < 1e-9,
+              "a harmony outside every line shows on its phrase");
+        check(std::string(vocalPartName(Harmony2)) == "Harmony 2", "part names");
+
+        // ---------------------------------------------------------- pitch
+        check(pitchDistance(60, 72) < 1e-6 && std::abs(pitchDistance(66, 60) - 6) < 1e-6 &&
+                  std::abs(pitchDistance(59.5f, 60) - .5f) < 1e-6 && std::abs(pitchDistance(71, 60) - 1) < 1e-5,
+              "pitch distance ignores the octave");
+        near(nearestOctave(48.2f, 60), 60.2, 1e-4, "the arrow is drawn in the target's octave");
+        // The lane fits the notes ahead, with room around them.
+        const auto windows = pitchWindows({&lead}, lead);
+        check(windows.size() == 2, "a window before the range shift and one after");
+        float low = 0, high = 0;
+        laneRange(windows, 7, low, high);
+        check(low <= 69 - 2.5f && high >= 72 + 2.5f && high - low >= 15 - 1e-4, "the range after a shift fits its notes");
+        laneRange(windows, 5.5 + .125, low, high);
+        check(low < windows[1].low || high > windows[1].high, "the range slides in");
+
+        fs::remove_all(dir);
+        std::cout << checks << " vocal checks passed\n";
+        return 0;
+    } catch (const std::exception &e) {
+        std::cerr << "FAILED: " << e.what() << " (after " << checks << " checks)\n";
+        return 1;
+    }
+}
