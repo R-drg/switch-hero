@@ -119,7 +119,8 @@ int main() {
             check(full.parts[0].intensity == 5 && full.parts[0].notes[3] == 900 && full.parts[0].notes[0] == 200 &&
                       !full.parts[0].charted(1) && full.parts[0].peakNps[3] == 14.5f,
                   "per-difficulty note counts and peaks");
-            check(full.otherParts == std::vector<std::string>{"Drums", "Vocals"}, "drums and vocals are noted");
+            check(full.otherParts == std::vector<std::string>{"Drums"} && full.vocals,
+                  "drums are noted as not playable, vocals as a part to sing");
             check(full.solos && full.openNotes && !full.tapNotes, "feature flags");
             check(full.year == "2010" && full.genre == "Rock" &&
                       albumArtUrl(full) == "https://files.enchor.us/ffeeddccbbaa99887766554433221100.jpg",
