@@ -203,6 +203,7 @@ struct Microphone::Impl {
                     mono[i] = sum / (32768.0f * float(channels));
                 }
                 push(mono.data(), frames, seconds() - double(frames) / rate);
+                b->data_size = bufferBytes; // the whole buffer again, whatever the last capture filled
                 audinAppendAudioInBuffer(b);
             };
             while (!stopping) {
