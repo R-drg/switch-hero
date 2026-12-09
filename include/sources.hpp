@@ -17,6 +17,7 @@ inline std::string sourceName(std::string id) {
         {"beatles_dlc", "The Beatles: Rock Band DLC"},
         {"bh", "Band Hero"},
         {"blitz", "Rock Band Blitz"},
+        {"custom", "Custom"},
         {"gdrb", "Green Day: Rock Band"},
         {"gdrb_plus", "Green Day: Rock Band DLC"},
         {"gdrbdlc", "Green Day: Rock Band DLC"},
