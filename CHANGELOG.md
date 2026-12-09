@@ -1,4 +1,24 @@
 # Changelog
+## Unreleased
+
+### Song list
+- The highlighted song's details: its album, year and genre show under the
+  part badges, beside the CD.
+- Options > Customize > Song list art: **Cover** shows the cover on its own,
+  larger, with the album, year, genre, length and charter beside it, the way
+  Rock Band 3 lists them. **CD**, the cover tucked behind a burned CD, stays
+  the default. A song with no cover art gets a hand-labelled paper sleeve.
+  The part, difficulty and practice section screens follow the setting: in
+  Cover mode they show the cover on its own with the same details beside it.
+- Cover mode also names the song's source from `song.ini`'s `icon`, as
+  Clone Hero and YARG use it: `icon = rb3dlc` shows "Rock Band 3 DLC", and
+  `icon = custom` shows "Custom".
+- Covers: a song whose `song.ini` has `tags = cover` credits its artist "as
+  made famous by", as Clone Hero and YARG do, on the song list, the part and
+  difficulty screen and the song label while playing.
+- The length on the song list is the song's own (`song_length` in
+  `song.ini`) when it gives one, rather than where the chart's last note ends.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the

@@ -120,6 +120,9 @@ Image decodeImage(const std::string &bytes);
 SDL_Texture *uploadArtwork(const Image &image); // null for an empty image
 SDL_Texture *loadArtwork(const fs::path &folder);
 void photo(SDL_Texture *art, float cx, float cy, float size, float angleDeg, float shade = 1);
+// Stands in for a song with no cover art: a sheet of ruled paper with the
+// title and artist written on in Sharpie, the way a burned CD got its insert.
+void sleeve(float cx, float cy, float size, float angleDeg, const std::string &title, const std::string &artist);
 void sticker(float cx, float cy, float r, float angleDeg, SDL_Color fill, const std::string &label);
 void star(float cx, float cy, float r, float angleDeg, SDL_Color fill, SDL_Color edge);
 void button(float x, float y, const std::string &glyph, const std::string &label); // controller hint
