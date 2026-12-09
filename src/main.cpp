@@ -1692,7 +1692,7 @@ int main(int argc, char **argv) {
         std::array<int, Controller::maxPlayers> seatFrom{}; // Battle: who threw the attack a board is under
         double lastRivalStrike = -1e9;
         size_t rivalTarget = 0; // the board the rival's last attack went to
-        int bandStarsNow = 0, battleWinner = -1;
+        int bandStarsNow = 0, battleWinner = -1, singerStars = 0;
         auto attackMode = [&]() { return multiMode == MultiMode::BandDuel || multiMode == MultiMode::Battle; };
         auto careerFile = [&]() { return bandCareer ? bandPath : careerPath; };
         // Puts the solo or the band career in `career`.
@@ -1803,6 +1803,9 @@ int main(int argc, char **argv) {
         PitchTrail micTrail;
         float micPeak = -99, micLevel = -99, micPitch = -1;
         double micHeardAt = -1e9, micOnsetAt = -1e9;
+        // Multiplayer's microphone seat: the part it sings (-1 when nobody
+        // sings) and how hard. It needs no controller: any player sets it up.
+        int micSeat = -1, micSeatDiff = 3;
         // Split-screen multiplayer. `multi` is null in single player, and every
         // multiplayer branch below is guarded on it, so the single-player path
         // stays exactly the code it was.
@@ -2445,7 +2448,8 @@ int main(int argc, char **argv) {
         auto openLobby = [&]() {
             if (!song)
                 return;
-            lobbyParts = songParts(*song, false); // the boards' parts: singing is single player's
+            lobbyParts = songParts(*song, false); // the singer has a seat of their own, the mic
+            micSeat = -1, micSeatDiff = careerRun ? career.difficulty : settings.difficulty;
             for (auto &s : seats) {
                 // A fresh seat for this song, keeping the player's highway and colours.
                 const int highway = s.highway < 0 ? settings.highway : s.highway;
@@ -2479,9 +2483,9 @@ int main(int argc, char **argv) {
                 duelState->armed = 1;
                 seatThrown[i] = duelState->fire(time), seatThrownAt[i] = time;
                 // An attack also pulls any bandmate who dropped out back in.
-                for (size_t k = 0; k < multi->size(); ++k)
+                for (size_t k = 0; k < multi->members(); ++k)
                     if (multi->isOut(k))
-                        multi->out[k] = 0, (*multi)[k].meter = MultiSession::reviveMeter, multi->savedAt = time;
+                        multi->out[k] = 0, multi->meterOf(k) = MultiSession::reviveMeter, multi->savedAt = time;
                 audio.playSfx(Sfx::StarPower);
                 return;
             }
@@ -2513,6 +2517,10 @@ int main(int argc, char **argv) {
                 seatStars[i] = failed ? 0 : starsFor((*multi)[i].accuracy(), false);
                 stars.push_back(seatStars[i]);
             }
+            // The singer's stars count towards the band's like anyone's.
+            singerStars = (failed || multi->singers.empty()) ? 0 : starsFor(multi->singers.front().accuracy(), false);
+            if (!multi->singers.empty())
+                stars.push_back(singerStars);
             bandStarsNow = failed ? 0 : career::bandAverage(stars);
             if (multiMode == MultiMode::Battle) {
                 // The last one standing, or the fullest meter, then the best score.
@@ -2586,10 +2594,21 @@ int main(int argc, char **argv) {
                 tracks.push_back(&song->tracks[size_t(index)]);
                 whose.push_back(p);
             }
-            if (tracks.size() < 2) {
+            const int sung = multiMode == MultiMode::Battle || micSeat < 0 || song->vocals[size_t(micSeat)].empty() ? -1 : micSeat;
+            if (tracks.size() + (sung >= 0 ? 1 : 0) < 2) {
                 message = tr("Multiplayer needs at least two players");
                 audio.playSfx(Sfx::Back);
                 return;
+            }
+            if (sung >= 0) {
+                mic.setGate(settings.micGate());
+                if (!mic.open(settings.micDevice)) {
+                    message = tr("No microphone: {}", mic.error());
+                    audio.playSfx(Sfx::Back);
+                    return;
+                }
+                vocalLane.setup(*song, sung >= Harmony1);
+                singerTrail.clear(), shownRated = -1;
             }
             try {
                 // Every player's gems, fret buttons and highway surface are made
@@ -2602,7 +2621,11 @@ int main(int argc, char **argv) {
                 look::preparePalette(size_t(settings.palette));
                 audio.load(*song, std::move(readyAudio));
                 multi = std::make_unique<MultiSession>(*song, tracks, settings.hitWindow);
-                vocal.reset(); // single player's singer, if the last song was sung
+                if (sung >= 0) {
+                    multi->addSinger(*song, sung, micSeatDiff);
+                    multi->singers.back().gate = settings.micGate();
+                }
+                vocal.reset();
                 lobbySeats = whose;
                 openVideo();
                 // Band rules, attacks and the rival, for the modes that have them.
@@ -2924,7 +2947,7 @@ int main(int argc, char **argv) {
             // check and while it is calibrated, and is closed otherwise, so the
             // console's input is held only while it is needed.
             {
-                const bool singing = vocal &&
+                const bool singing = (vocal || (multi && !multi->singers.empty())) &&
                                      (screen == Screen::Playing || screen == Screen::Paused || screen == Screen::Countdown);
                 const bool wantMic = singing || screen == Screen::MicCheck || (screen == Screen::Calibrate && calibratingMic);
                 if (!wantMic) {
@@ -3220,6 +3243,20 @@ int main(int argc, char **argv) {
                         screen = Screen::Select, selectStep = 1;
                 }
             } else if (screen == Screen::Lobby) {
+                // Off, then each part the song has for a voice. Player versus
+                // player has no mic: its attacks are thrown with a button.
+                auto cycleMic = [&]() {
+                    if (multiMode == MultiMode::Battle || (!hasVocals(*song) && !hasHarmonies(*song)))
+                        return;
+                    for (int step = 1; step <= VocalParts + 1; ++step) {
+                        const int next = (micSeat + 1 + step) % (VocalParts + 1) - 1;
+                        if (next < 0 || !song->vocals[size_t(next)].empty()) {
+                            micSeat = next;
+                            break;
+                        }
+                    }
+                    audio.playSfx(Sfx::Toggle, .8f);
+                };
                 // Every seat is driven by its own pad, so four people configure
                 // themselves at once instead of passing one controller around.
                 for (size_t p = 0; p < seats.size(); ++p) {
@@ -3245,6 +3282,14 @@ int main(int argc, char **argv) {
                             audio.playSfx(Sfx::Select, .7f);
                         }
                         continue;
+                    }
+                    // The microphone seat has no pad of its own, since a singer may
+                    // not hold one: any player picks what it sings (Y) and how hard (X).
+                    if (seatPress(2))
+                        cycleMic();
+                    if (seatPress(3) && micSeat >= 0) {
+                        micSeatDiff = (micSeatDiff + 1) % 4;
+                        audio.playSfx(Sfx::Toggle, .8f);
                     }
                     // Up/down (or the strum bar) picks a row, left/right changes it.
                     if (pUp || pDown) {
@@ -3293,6 +3338,10 @@ int main(int argc, char **argv) {
                     if (seatPress(6))
                         launch(LaunchKind::Multi);
                 }
+                if (key(SDL_SCANCODE_M))
+                    cycleMic();
+                if (key(SDL_SCANCODE_N) && micSeat >= 0)
+                    micSeatDiff = (micSeatDiff + 1) % 4;
                 if (screen == Screen::Lobby && (pause || key(SDL_SCANCODE_SPACE)))
                     launch(LaunchKind::Multi);
             } else if (screen == Screen::Library && confirmDelete) {
@@ -4011,6 +4060,30 @@ int main(int argc, char **argv) {
                             audio.playSfx(Sfx::StarPower);
                         }
                         seatWasPower[i] = p.powerActive;
+                    }
+                    // The singer: frames from the mic, and overdrive, which (with no
+                    // pad to throw attacks with) always works as star power.
+                    for (size_t k = 0; k < multi->singers.size(); ++k) {
+                        auto &sg = multi->singers[k];
+                        mic.align(time);
+                        for (const auto &f : micFrames) {
+                            const double at = micTime(f.time, time);
+                            sg.sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset});
+                            singerTrail.add(at, f.pitch);
+                        }
+                        sg.update(time);
+                        if (sg.powerActive && !wasPower) {
+                            callout = "STAR POWER!", calloutAt = now();
+                            audio.playSfx(Sfx::StarPower);
+                        }
+                        wasPower = sg.powerActive;
+                        if (sg.lastRated != shownRated) {
+                            shownRated = sg.lastRated;
+                            if (sg.phrases[size_t(shownRated)].rating == int(VocalRating::Awful) && now() - lastMissSound > .4) {
+                                audio.playSfx(Sfx::Miss, .5f);
+                                lastMissSound = now();
+                            }
+                        }
                     }
                     if (time < 0) {
                         // Count the song in with drumstick clicks, as single
@@ -6169,6 +6242,25 @@ int main(int argc, char **argv) {
                         return s;
                     }());
                 }
+                if (multiMode != MultiMode::Battle && (hasVocals(*song) || hasHarmonies(*song))) {
+                    // The microphone seat: whoever sings needs no pad, so any
+                    // player sets it up from theirs.
+                    const bool on = micSeat >= 0;
+                    rect(640, 94, 584, 58, {0, 0, 0, on ? Uint8(150) : Uint8(90)});
+                    if (on)
+                        glow(668, 123, 40, 40, alpha(ink::acid, .8f));
+                    look::disc(668, 123, 7, 7, on ? ink::acid : SDL_Color{44, 46, 54, 255},
+                               on ? mix(ink::acid, SDL_Color{0, 0, 0, 255}, .45f) : SDL_Color{26, 26, 32, 255});
+                    text(690, 101, tr("MICROPHONE"), stencil(24, on ? ink::chrome : ink::dim, on ? ink::steel : ink::faint));
+                    auto v = marker(24, on ? ink::acid : ink::dim, -1);
+                    v.align = Align::Right;
+                    text(1210, 97, on ? std::string(tr(vocalPartName(micSeat))) + "  " + tr(difficultyName(micSeatDiff))
+                                      : std::string(tr("nobody sings")),
+                         v);
+                    auto how = body(15, ink::faint);
+                    how.align = Align::Right;
+                    text(1210, 128, tr(on ? "Y: what to sing   X: difficulty" : "Y: add a singer on the mic"), how);
+                }
                 for (size_t p = 0; p < seats.size(); ++p) {
                     // Tall enough that the fifth row (hand) clears the plate's bottom screws.
                     const float x = 64 + float(p % 2) * 600, y = 176 + float(p / 2) * 222;
@@ -6215,7 +6307,7 @@ int main(int argc, char **argv) {
                     }
                 }
                 {
-                    size_t ready = 0;
+                    size_t ready = micSeat >= 0 && multiMode != MultiMode::Battle ? 1 : 0;
                     for (auto &s : seats)
                         if (s.joined)
                             ++ready;
@@ -6232,6 +6324,10 @@ int main(int argc, char **argv) {
                 // resume, so everyone can see what is about to arrive.
                 const double time = screen == Screen::Playing ? songTime() : frozen;
                 const size_t n = multi->size();
+                // A singer's lane takes a band across the top of the screen,
+                // and the boards move down under it.
+                const bool sings = !multi->singers.empty();
+                const float laneBand = sings ? 182 : 0;
                 // The wall is the room everyone is in, so it is drawn once behind
                 // every pane rather than once per pane, where the seams would show.
                 // A band (or a battle) plays on a stage instead: the venue, the
@@ -6247,6 +6343,8 @@ int main(int argc, char **argv) {
                         cues.hits += p.hits, cues.misses += p.misses, cues.power = cues.power || p.powerActive;
                         best = std::max(best, p.multiplier());
                     }
+                    for (const auto &sg : multi->singers)
+                        cues.power = cues.power || sg.powerActive, best = std::max(best, sg.multiplier());
                     cues.multiplier = best, cues.meter = multi->bandMeter(), cues.meterRed = Session::meterRed;
                     cues.failed = multi->bandFailed;
                     cues.venue = careerRun && careerTier < career.tiers.size() ? career.tiers[careerTier].venue
@@ -6279,7 +6377,7 @@ int main(int argc, char **argv) {
                 for (size_t i = 0; i < (stageOnly ? 0 : n); ++i) {
                     const auto &p = (*multi)[i];
                     const auto &seat = seats[i < lobbySeats.size() ? lobbySeats[i] : i];
-                    look::setViewport(i, n);
+                    look::setViewport(i, n, laneBand);
                     look::setPalette(size_t(seat.palette)); // prepared when the song started
                     looks.highway = seat.highway;
                     // An attack bends this player's board: mirrored, or the notes rushing in.
@@ -6407,10 +6505,10 @@ int main(int argc, char **argv) {
                 if (!stageOnly) {
                     const SDL_Color seam{20, 20, 24, 235};
                     if (n == 2)
-                        rect(W / 2 - 2, 0, 4, H, seam);
+                        rect(W / 2 - 2, laneBand, 4, H - laneBand, seam);
                     else if (n > 2) {
-                        rect(W / 2 - 2, 0, 4, H, seam);
-                        rect(0, H / 2 - 2, W, 4, seam);
+                        rect(W / 2 - 2, laneBand, 4, H - laneBand, seam);
+                        rect(0, laneBand + (H - laneBand) / 2 - 2, W, 4, seam);
                     }
                 }
                 // The song is the one thing everyone shares, so it is named once
@@ -6419,7 +6517,43 @@ int main(int argc, char **argv) {
                 // the empty band above the panes, and with four it rides over
                 // the top of the boards, which is why the per-player columns
                 // start below it.
-                if (screen == Screen::Playing || screen == Screen::Countdown) {
+                if (sings && !stageOnly) {
+                    // The singer: their lane across the top, with a compact HUD at
+                    // its left end, the same read-outs as a board's.
+                    const auto &sg = multi->singers.front();
+                    const int sungPart = int(sg.part - song->vocals.data());
+                    const VocalSinger view{&sg, sungPart, ink::acid, &singerTrail};
+                    rect(0, 0, 160, laneBand - 2, {6, 6, 10, 228});
+                    text(12, 10, tr("MIC"), stencil(24, ink::chrome, ink::steel));
+                    {
+                        auto pn = body(14, ink::dim);
+                        pn.maxWidth = 100;
+                        text(12, 38, tr(vocalPartName(sungPart)), pn);
+                        const std::string value = std::to_string(int(sg.score));
+                        text(12, 58, value, stencil(fitSize(value, stencil(30), 104)));
+                    }
+                    sticker(132, 30, 18, 9, sg.powerActive ? ink::power : ink::blood, "x" + std::to_string(sg.multiplier()));
+                    text(12, 96, tr("{} streak", sg.streak), marker(18, sg.streak ? ink::acid : ink::dim, -3));
+                    text(12, 120, tr("{}% on pitch", sg.pitched > 0 ? int(sg.onPitch * 100 / sg.pitched) : 0), body(13, ink::faint));
+                    ledMeter(12, 144, 100, 9, 8, float(sg.power), sg.powerActive, ui);
+                    rockMeter(132, 62, 12, 94, float(sg.meter), ui, sg.inRed());
+                    text(12, 160, timeText(audio.position()) + " / " + timeText(audio.duration()), body(13, ink::faint));
+                    vocalLane.draw(160, 4, W - 160, 118, 58, time - settings.videoMs / 1000, ui, &view, 1);
+                    if (multi->isOut(n)) {
+                        rect(0, 0, W, laneBand, {0, 0, 0, 170});
+                        auto o = stencil(70, {255, 90, 80, 255}, {120, 10, 10, 255});
+                        o.align = Align::Center, o.glow = alpha(ink::blood, .8f);
+                        text(640, 40, tr("OUT"), o);
+                    }
+                    if (calloutAt > 0 && ui - calloutAt < 1.4) {
+                        const float t = float((ui - calloutAt) / 1.4);
+                        auto c = stencil(44, ink::acid, {255, 210, 40, 255});
+                        c.align = Align::Center, c.glow = alpha(ink::acid, .7f * (1 - t));
+                        c.top = alpha(c.top, std::min(1.0f, (1 - t) * 3)), c.bottom = alpha(c.bottom, std::min(1.0f, (1 - t) * 3));
+                        text(760, 30 - 20 * t, callout, c);
+                    }
+                }
+                if (!sings && (screen == Screen::Playing || screen == Screen::Countdown)) {
                     rect(0, 0, W, 78, {8, 8, 11, 170});
                     tape(250, 40, 440, 54, -1.5f);
                     {
@@ -6538,49 +6672,64 @@ int main(int argc, char **argv) {
                     if (screen == Screen::Results && stageOnly) {
                         // The stage stays in view: the band in a row along the bottom.
                         rect(0, 520, W, 130, {5, 5, 8, 200});
-                        const float colW = float(W) / float(n);
-                        for (size_t i = 0; i < n; ++i) {
-                            const auto &p = (*multi)[i];
+                        const size_t members = multi->members();
+                        const float colW = float(W) / float(members);
+                        for (size_t i = 0; i < members; ++i) {
                             const float cx = colW * (float(i) + .5f);
                             const size_t seat = i < lobbySeats.size() ? lobbySeats[i] : i;
                             auto who = stencil(28, ink::white, ink::dim);
-                            who.align = Align::Center;
-                            text(cx, 532, tr("PLAYER {}", seat + 1) + "  " + tr(p.track->instrument), who);
+                            who.align = Align::Center, who.maxWidth = colW - 10;
+                            text(cx, 532, i < n ? tr("PLAYER {}", seat + 1) + "  " + tr((*multi)[i].track->instrument)
+                                                : std::string(tr("MIC")), who);
                             auto sc = stencil(34);
                             sc.align = Align::Center;
-                            text(cx, 568, grouped(int(p.score)), sc);
+                            text(cx, 568, grouped(int(i < n ? (*multi)[i].score : multi->singers[i - n].score)), sc);
+                            const int rowStars = i < n ? seatStars[i] : singerStars;
                             for (int k = 0; k < 5; ++k)
                                 star(cx - 60 + k * 30, 626, 10, 0,
-                                     k < seatStars[i] ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255}, {18, 18, 22, 255});
+                                     k < rowStars ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255}, {18, 18, 22, 255});
                         }
                     } else if (screen == Screen::Results) {
                         const auto board = multi->standings();
+                        // Five rows (four boards and a singer) close up to stay above the note.
+                        const float first = multiMode == MultiMode::Versus ? 168 : 232;
+                        const float spacing = std::min(multiMode == MultiMode::Versus ? 104.0f : 98.0f,
+                                                       (650 - first) / float(std::max<size_t>(1, board.size())));
                         for (size_t r = 0; r < board.size(); ++r) {
                             const auto &row = board[r];
-                            const float y = multiMode == MultiMode::Versus ? 168 + float(r) * 104 : 232 + float(r) * 98;
+                            const float y = first + float(r) * spacing;
                             const bool winner = row.rank == 1;
-                            tape(640, y + 42, 1020, 92, r % 2 ? .6f : -.6f, winner ? 1.f : .82f);
+                            tape(640, y + 42, 1020, std::min(92.0f, spacing - 6), r % 2 ? .6f : -.6f, winner ? 1.f : .82f);
                             auto place = stencil(58, winner ? SDL_Color{255, 214, 84, 255} : ink::chrome,
                                                  winner ? SDL_Color{190, 140, 20, 255} : ink::steel);
                             text(170, y + 8, std::to_string(row.rank), place);
+                            // The singer's row: the mic, their part, phrase streak and share of phrases filled.
+                            const bool singerRow = row.player >= n;
+                            const VocalSession *sg = singerRow ? &multi->singers[row.player - n] : nullptr;
+                            const Session *player = singerRow ? nullptr : &(*multi)[row.player];
                             const size_t seat = row.player < lobbySeats.size() ? lobbySeats[row.player] : row.player;
-                            text(240, y + 16, tr("PLAYER {}", seat + 1), stencil(34, ink::white, ink::dim));
-                            const auto &p = (*multi)[row.player];
-                            text(240, y + 58, std::string(tr(p.track->instrument)) + "  /  " + tr(difficultyName(p.track->difficulty)),
+                            text(240, y + 16, singerRow ? std::string(tr("MIC")) : tr("PLAYER {}", seat + 1),
+                                 stencil(34, ink::white, ink::dim));
+                            text(240, y + 58,
+                                 singerRow ? std::string(tr(vocalPartName(int(sg->part - song->vocals.data())))) + "  /  " +
+                                                 tr(difficultyName(sg->difficulty))
+                                           : std::string(tr(player->track->instrument)) + "  /  " +
+                                                 tr(difficultyName(player->track->difficulty)),
                                  body(18, ink::faint));
                             auto value = stencil(46);
                             value.align = Align::Right;
                             text(900, y + 18, grouped(int(row.score)), value);
                             auto detail = body(19, ink::dim);
                             detail.align = Align::Right;
-                            text(1100, y + 14, tr("{}% hit", int(row.accuracy * 100)), detail);
+                            text(1100, y + 14, tr(singerRow ? "{}% sung" : "{}% hit", int(row.accuracy * 100)), detail);
                             text(1100, y + 44, tr("{} streak", row.maxCombo), detail);
-                            if (row.fullCombo && p.hits > 0)
+                            if (row.fullCombo && (singerRow || player->hits > 0))
                                 sticker(1178, y + 42, 32, -10, {255, 196, 40, 255}, "FC");
+                            const int rowStars = singerRow ? singerStars : seatStars[row.player];
                             if (multiMode == MultiMode::Band || multiMode == MultiMode::BandDuel)
                                 for (int k = 0; k < 5; ++k)
                                     star(560 + k * 28, y + 74, 10, 0,
-                                         k < seatStars[row.player] ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255},
+                                         k < rowStars ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255},
                                          {18, 18, 22, 255});
                         }
                     }
@@ -7445,8 +7594,22 @@ int main(int argc, char **argv) {
                                 seats[1].partRow = 1; // the bass, when the song has one
                             seats[size_t(p)].diffRow = nearestDifficulty(*song, lobbyParts[size_t(seats[size_t(p)].partRow)], 2);
                         }
-                        startMulti();
-                        if (!std::getenv("SWITCH_HERO_COUNTDOWN")) {
+                        // SWITCH_HERO_MIC=Vocals|Harmony 1..3 seats a singer (SWITCH_HERO_MIC_WAV
+                        // sings), SWITCH_HERO_AT=seconds starts there, SWITCH_HERO_LOBBY=1
+                        // stays in the lobby.
+                        if (const char *m = std::getenv("SWITCH_HERO_MIC"))
+                            micSeat = vocalPart(m), micSeatDiff = 2;
+                        if (!std::getenv("SWITCH_HERO_LOBBY"))
+                            startMulti();
+                        if (const char *at = std::getenv("SWITCH_HERO_AT"); at && multi) {
+                            const double from = std::atof(at);
+                            audio.loadAt(*song, from + song->offset, .5);
+                            for (auto &p : multi->players)
+                                p.startAt(from);
+                            for (auto &sg : multi->singers)
+                                sg.startAt(from);
+                        }
+                        if (!std::getenv("SWITCH_HERO_COUNTDOWN") && multi) {
                             audio.pause(false);
                             restartClock();
                             screen = Screen::Playing;
