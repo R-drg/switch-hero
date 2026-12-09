@@ -1,4 +1,6 @@
-// Vocals: the chart read from PART VOCALS and HARM1-3, and the pitch detector.
+// Vocals: the chart read from PART VOCALS and HARM1-3, the pitch detector,
+// and the phrase scoring, checked end to end with a synthetic singer: a sine
+// that follows the chart, fed through the real detector.
 #include "pitch.hpp"
 #include "vocals.hpp"
 #include <algorithm>
@@ -131,6 +133,28 @@ std::vector<float> sing(const VocalPart &part, double seconds, float semitones, 
                 burst(p.time + late);
     for (double at : claps)
         burst(at);
+    return out;
+}
+// Runs audio through the detector and into a session, as the game does:
+// phrases are rated as the song clock passes them.
+void perform(VocalSession &session, const std::vector<float> &audio) {
+    PitchDetector detector(48000);
+    std::vector<PitchFrame> frames;
+    frames.reserve(64);
+    for (size_t at = 0; at < audio.size(); at += 960) {
+        frames.clear();
+        detector.feed(audio.data() + at, std::min<size_t>(960, audio.size() - at), double(at) / 48000, frames);
+        for (const auto &f : frames) {
+            session.update(f.time);
+            session.sing({f.time, f.pitch, f.level, float(PitchDetector::hop), f.onset});
+        }
+    }
+    session.update(double(audio.size()) / 48000 + 1);
+}
+std::vector<int> ratingsOf(const VocalSession &s) {
+    std::vector<int> out;
+    for (const auto &p : s.phrases)
+        out.push_back(p.rating);
     return out;
 }
 } // namespace
@@ -275,6 +299,99 @@ int main(int argc, char **argv) {
             std::cout << "pitch detector: " << spent / (3 * 13) * 1000 << " ms per second of audio\n";
         }
 
+        // ---------------------------------------------------------- scoring
+        const double length = 13;
+        const int awesome = int(VocalRating::Awesome);
+        {
+            // Sung right, every phrase is Awesome, on every difficulty, and the
+            // overdrive it earns deploys with a clap in the gap after phrase 3.
+            for (int d = 0; d < 4; ++d) {
+                VocalSession s(song, lead, d);
+                perform(s, sing(lead, length, 0, 0, true, {10.25}));
+                const auto r = ratingsOf(s);
+                check(std::all_of(r.begin(), r.end(), [&](int x) { return x == awesome; }), "a perfect singer is awesome");
+                check(s.streak == 5 && s.bestStreak == 5 && s.ratings[size_t(awesome)] == 5, "the streak counts phrases");
+                check(s.percussionHit == 4 && s.percussionTotal == 4, "taps on the mic hit the percussion");
+                check(s.accuracy() > .99 && s.onPitch / s.pitched > .85, "accuracy and time on pitch");
+                if (d == 3) {
+                    check(s.deployedAt > 10.2 && s.deployedAt < 10.35, "a clap between phrases deploys overdrive");
+                    check(s.meter > .8, "the meter climbs");
+                }
+            }
+            // An octave down is still on pitch.
+            VocalSession low(song, lead, 3);
+            perform(low, sing(lead, length, -12, 0, true));
+            const auto r = ratingsOf(low);
+            check(std::all_of(r.begin(), r.end(), [&](int x) { return x == awesome; }), "an octave off still scores");
+            check(low.powerActive == false && low.power >= .5 - 1e-9, "overdrive is earned but not deployed without a clap");
+        }
+        {
+            // Points: syllables times the rating's weight times the multiplier,
+            // which grows with the streak and doubles in overdrive.
+            VocalSession s(song, lead, 3);
+            perform(s, sing(lead, length, 0, 0, true, {10.25}));
+            // Five syllables at x1 (the slide is not one), two at x2, three at
+            // x3, four taps at x4, then two syllables at x4 doubled by overdrive.
+            const double expected = 50 * (5 * 1 + 2 * 2 + 3 * 3 + 4 * 4 + 2 * 8);
+            near(s.score, expected, 1e-6, "phrase points");
+        }
+        {
+            // Silence is awful, and fails the song unless no-fail is on.
+            VocalSession s(song, lead, 0);
+            perform(s, std::vector<float>(size_t(length * 48000), 0.0f));
+            check(s.ratings[size_t(VocalRating::Awful)] == 5 && s.failed && s.meter <= 0, "silence is awful and fails");
+            VocalSession safe(song, lead, 0);
+            safe.noFail = true;
+            perform(safe, std::vector<float>(size_t(length * 48000), 0.0f));
+            check(!safe.failed && safe.accuracy() < 1e-9, "no-fail keeps the singer in");
+        }
+        {
+            // A tritone off is as far from the note as a pitch can be: the sung
+            // phrases are awful on every difficulty; only the talkie and the
+            // taps score.
+            for (int d = 0; d < 4; ++d) {
+                VocalSession s(song, lead, d);
+                s.noFail = true;
+                perform(s, sing(lead, length, 6, 0, true));
+                const auto r = ratingsOf(s);
+                check(r[0] == 0 && r[2] == 0 && r[4] == 0, "a tritone off is awful");
+                check(r[1] < awesome && r[3] == awesome, "the talkie scores by voice, the taps by onset");
+            }
+            // Two semitones off: fine on Easy, awful on Expert.
+            VocalSession easy(song, lead, 0), expert(song, lead, 3);
+            expert.noFail = true;
+            perform(easy, sing(lead, length, 2, 0, false));
+            perform(expert, sing(lead, length, 2, 0, false));
+            check(ratingsOf(easy)[0] == awesome && ratingsOf(expert)[0] == 0, "difficulty sets the pitch tolerance");
+        }
+        {
+            // A singer a little behind still scores well; far behind does not.
+            VocalSession close(song, lead, 3), far(song, lead, 3);
+            far.noFail = true;
+            perform(close, sing(lead, length, 0, .04, true));
+            perform(far, sing(lead, length, 0, .3, false));
+            const auto c = ratingsOf(close);
+            check(std::all_of(c.begin(), c.end(), [](int x) { return x >= int(VocalRating::Strong); }),
+                  "40 ms late is still strong or better");
+            check(far.accuracy() < close.accuracy() - .1, "300 ms late scores less");
+        }
+        {
+            // Harmonies: each part is scored on its own notes in HARM1's
+            // phrases; a phrase a part rests through is never rated for it.
+            VocalSession s(song, song.vocals[Harmony3], 3);
+            perform(s, sing(song.vocals[Harmony3], length, 0, 0, false));
+            check(s.phrases[0].rating == -1 && s.phrases[1].rating == awesome && s.rated() == 1,
+                  "a harmony rests through phrases it does not sing");
+        }
+        {
+            // Practice: phrases before the loop are set aside.
+            VocalSession s(song, lead, 3);
+            s.startAt(5);
+            perform(s, sing(lead, length, 0, 0, true));
+            check(s.phrases[0].rating == -2 && s.phrases[1].rating == -2 && s.phrases[2].rating == awesome &&
+                      s.accuracy() > .99,
+                  "practice skips the phrases before the loop");
+        }
         fs::remove_all(dir);
         std::cout << checks << " vocal checks passed\n";
         return 0;
