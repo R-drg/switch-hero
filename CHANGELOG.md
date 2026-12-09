@@ -1,4 +1,29 @@
 # Changelog
+## Unreleased
+
+### Vocals *(hardware)*
+- Sing PART VOCALS, or one of a song's three harmony parts, into a
+  microphone: the notes scroll across a lane at the top of the screen with
+  your pitch as an arrow, the words underneath, and every phrase rated
+  Awesome, Strong, Good, OK, Messy or Awful as it ends. Pitch is judged
+  without regard to the octave; talkies count the voice being there; slides,
+  percussion taps, overdrive phrases and range and lyric shifts follow the
+  chart. Difficulty sets how close a note must be and how much of each phrase
+  to sing. The numbers are in the README.
+- Harmonies: pick Harmony 1, 2 or 3 and the other two parts are drawn faded to
+  sing against.
+- Multiplayer has a microphone seat that any player sets up from their pad, so
+  the singer needs no controller. The vocal lane goes across the top and the
+  boards below it; the singer shares the band meter, the band rules, the
+  band's stars and the standings.
+- Options gain a Vocals page: a mic check (level, the note heard, claps), mic
+  calibration by clapping along to clicks, mic delay, mic sensitivity, the
+  microphone to use, and Original vocals, which turns a song's separate vocals
+  stem down while you sing (songs with the voice mixed in are unaffected).
+- On a Switch the console's audio input is used (a headset on the headphone
+  jack); USB microphones are not supported yet. A chart with only vocals now
+  loads, and the download screen lists vocals as a part to sing.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the

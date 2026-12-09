@@ -180,6 +180,9 @@ delete the old folder so the Homebrew Menu only lists Switch Hero.
   tape, with every texture generated in code (see [Look](#look)).
 - **Split-screen multiplayer**, two to four players, docked only, each with
   their own highway and note colours (see [Multiplayer](#multiplayer)).
+- **Vocals and harmonies.** Sing a song's PART VOCALS, or one of its three
+  harmony parts, into a microphone, scored on pitch phrase by phrase, alone
+  or as the band's singer (see [Vocals](#vocals)).
 - **Practice mode.** Loop any run of sections with a count-in and see each
   loop's accuracy (see [Practice](#practice)).
 - **Solos and section breakdown.** Solos get a live counter and a
@@ -242,6 +245,103 @@ If frames drop with four boards on screen, turn off **Options -> Audio / video
 sync -> Film grain** first — it is the most expensive effect and the cheapest to
 lose.
 
+**A singer.** When the song has vocals, the lobby has a **microphone** seat
+beside the four pads. A singer may well not hold a controller, so the seat has
+no pad of its own: any player sets it up from theirs, **Y** choosing what it
+sings (off, Vocals, or Harmony 1 to 3) and **X** how hard. The singer counts as
+a player, so a guitarist and a singer are enough to start. Their lane runs
+across the top of the screen and the boards move down under it (side by side
+for two guitarists, quadrants for three or four). The singer is a band member
+like the rest: in the band meter, out when their own meter runs dry and saved
+by a bandmate's star power (their overdrive saves others the same way), in the
+band's average stars and in the final standings, which show their share of
+phrases sung and their phrase streak. Against a rival, the singer's overdrive
+stays star power (there is no pad to throw attacks with) and the rival's
+attacks only hit boards. Player versus player has no microphone seat.
+
+## Vocals
+
+Pick **Vocals** as the instrument, or **Harmony 1**, **2** or **3** on songs
+that chart harmonies, then a difficulty. Every difficulty is open: one chart,
+judged more or less strictly. The notes scroll right to left across a lane at
+the top of the screen towards a line near its left end, placed by pitch; your
+voice is the arrow on that line, with a short trail behind it. The words run
+under the lane, lit a syllable at a time, with the next line smaller beneath.
+Spoken words (talkies) are hollow bars, slides glide from one note to the
+next, drums on the lane are percussion to tap on the mic, and overdrive phrases
+glow blue. With a harmony part, the other two parts are drawn thinner and faded
+to sing against; when your part rests, the lead's words show faded. The phrase
+meter fills on the lane's left edge, and each phrase is rated as it ends.
+
+**Scoring** works like Rock Band 3's, with numbers of this game's own:
+
+- **Pitch, not octave.** Each 10 ms of singing inside a note counts in full
+  when it is close enough to the note, in any octave, fading to nothing further
+  out. A tritone off (as far as a pitch can be) never counts:
+
+  | | Easy | Medium | Hard | Expert |
+  |---|---|---|---|---|
+  | Counts in full within | 3 semitones | 2 | 1.3 | 0.8 |
+  | Counts nothing from | 4.5 semitones | 3.5 | 2.5 | 1.6 |
+  | Share of each phrase to sing for a full meter | 50% | 60% | 70% | 80% |
+
+- **Ratings.** A phrase's meter is what was sung over what the difficulty asks:
+  **Awesome** when full, **Strong** from 80%, **Good** from 60%, **OK** from
+  40%, **Messy** from 20%, **Awful** below.
+- **Points:** 50 per syllable (a percussion note counts as one) times the
+  rating's weight (Awesome 1, Strong 0.8, Good 0.6, OK 0.4, Messy 0.2, Awful 0)
+  times the multiplier.
+- **Multiplier:** one more for each phrase in a row rated Good or better, up to
+  x4; star power doubles it.
+- **Rock meter:** Awesome +8%, Strong +6%, Good +3%, OK nothing, Messy -5%,
+  Awful -10% (gains double during star power). No fail works as it does on
+  guitar.
+- **Talkies** (`#`) count your voice being there, not its pitch; lenient ones
+  (`^`) count double. **Slides** (`+`) glide from the note before, across the
+  gap between them or over the first tenth of a second of the note.
+- **Percussion:** a tap or clap on the mic within 150 ms of a percussion note
+  hits it, worth a quarter second of singing in its phrase.
+- **Timing:** each note also takes the 60 ms either side of it (up to halfway
+  to its neighbours), so a singer a hair early or late still scores. Set
+  **Mic delay** for anything more.
+- **Star power (overdrive):** an overdrive phrase rated Good or better adds a
+  quarter of the bar. With half a bar, clap, tap the mic or shout between
+  phrases to deploy it (or press the star power button, for a singer holding a
+  pad). It lasts 32 beats from full, as on guitar.
+- **Stars** come from the share of each phrase's meter filled, weighted by
+  phrase length, on the same thresholds as the instruments; the results screen
+  adds the phrases by rating, the time on pitch, the best phrase streak and the
+  percussion hit. A "full combo" is no phrase under Good.
+
+**The microphone.** On a Switch, the game listens to the console's audio
+input: a headset with a mic on the headphone jack. USB microphones are not
+supported yet. On desktop it uses the system's default recording device, or
+the one picked in **Options -> Vocals -> Microphone**. **Options -> Vocals**
+also has:
+
+- **Mic check:** a live level meter against the voice gate, the note it hears
+  (name and Hz), the last few seconds of pitch, and a clap indicator. Try it
+  before singing; **Y** opens it from the difficulty screen too.
+- **Calibrate mic:** calibrate audio first, then clap or tap the mic on every
+  click; the median delay becomes the **Mic delay**, which can also be set by
+  hand in 5 ms steps.
+- **Mic sensitivity:** how quiet a voice still counts. The voice gate sits at
+  -55 dBFS on Normal (a console headset input measured about -67 dBFS of
+  noise and -47 to -30 dBFS for singing), -48 on Low and -62 on High.
+- **Original vocals:** Full (the default: you sing over the original singer,
+  as in Rock Band), Quiet or Off. It turns down the song's separate vocals
+  stem (`vocals.ogg` and the like) while someone sings. Songs whose voice is
+  mixed into the backing track have no stem to turn down, so it changes nothing
+  for them.
+
+Pitch is found with YIN on the microphone's own thread (40 ms windows every
+10 ms, after a low-pass and decimation to about 16 kHz, 65 to 1100 Hz). It
+costs about 3.5 ms per second of audio on a desktop Intel i7-8665U; it has not
+been timed on a console yet. Vocals come from MIDI charts (`notes.mid`) only:
+a `.chart`'s lyric events show as lyrics on guitar but have no pitches to
+sing. For testing on desktop, `SWITCH_HERO_MIC_WAV=file.wav` feeds a recording
+through the same pipeline in real time instead of a microphone.
+
 ## Controls
 
 The default Switch layout uses the shoulders and triggers, so chords don't need
@@ -264,6 +364,9 @@ several face buttons under one thumb.
 | Download charts from the song list | Plus | O |
 | Delete a song from the song list | X | Delete or X |
 | Toggle no-fail on the difficulty screen | X | N |
+| Deploy star power while singing | Clap or tap the mic between phrases, or X | The same, or Left Shift |
+| Mic check from the difficulty screen (vocals) | Y | Tab |
+| Microphone seat in the lobby: part / difficulty | Y / X on any pad | M / N |
 
 Holding Minus for two seconds returns to the song list from any screen.
 
@@ -304,7 +407,7 @@ second, so frets still being played as a song ends or fails (B is the orange
 fret) can't skip past it; the button hints appear once it's listening. The song list opens on the last song
 you played.
 
-**Options** has six pages, and each row explains itself at the bottom of the
+**Options** has seven pages, and each row explains itself at the bottom of the
 panel:
 
 - **Gameplay:** controller mode, no fail, hit window, note speed, lefty flip
@@ -318,6 +421,8 @@ panel:
   reset all options (press A twice to confirm).
 - **Customize:** highway and note colours, with a live preview, the
   background video and lyrics.
+- **Vocals:** mic check, calibrate mic, mic delay, mic sensitivity, original
+  vocals (karaoke) and the microphone (see [Vocals](#vocals)).
 - **Language:** English or Português.
 
 On the results screen, **Y** switches to a section-by-section view.
@@ -592,7 +697,7 @@ checks its audio.
 | MIDI enhanced opens and Phase Shift open/tap SysEx | Implemented, including inclusive tap-end behavior |
 | Star-power phrases | Implemented, including MIDI 103/116 selection |
 | OGG Vorbis, Opus, MP3 | Desktop tested; Switch decoders built in, awaiting a full hardware run |
-| Separate stems | Synchronized streaming mix; numbered drums/vocals replace corresponding combined stems |
+| Separate stems | Synchronized streaming mix; numbered drums/vocals replace corresponding combined stems; a vocals stem can be turned down while singing |
 | WAV | Desktop tested; Switch supports mono/stereo PCM16 and float32 |
 | FLAC | Desktop only; convert to OGG before Switch use |
 | `.sng` packages | Unpacked by the in-game downloader; copied `.sng` files aren't opened directly |
@@ -600,7 +705,8 @@ checks its audio.
 | `video.webm` background video | VP8/VP9/AV1, optional (Options -> Customize); `video_start_time` honoured; other video file names aren't played |
 | Accented titles | Shown without accents (the fonts are ASCII); other scripts show as `?` |
 | Video/background art, lyrics, solos/BRE special scoring | Not implemented; gameplay still reads regular notes |
-| Six-fret guitars, drums, vocals, pro instruments | Not playable in this version |
+| Vocals (MIDI PART VOCALS) and harmonies (HARM1-3) | Sung into a microphone, solo or as a band's singer; pitch, talkies, slides, percussion, overdrive, range and lyric shifts |
+| Six-fret guitars, drums, pro instruments | Not playable in this version |
 | Multiplayer, practice speed, saved high scores | Not implemented |
 | Exact Clone Hero engine/score parity | Not claimed |
 
@@ -760,6 +866,13 @@ First hardware check:
 - **ftp**: FTP mode over real loopback sockets: login, uploads, listings,
   downloads, renames and deletes, and every way out of the songs folder
   (`..`, `/..`, backslashes, symlinks) refused.
+- **vocals**: PART VOCALS and HARM1-3 read from a synthetic MIDI (phrases,
+  talkies, slides, percussion, overdrive, range and lyric shifts, lines); the
+  pitch detector on sines (within a tenth of a semitone), noise, silence and
+  claps; and the scoring end to end, with a synthetic singer fed through the
+  detector: on pitch is Awesome on every difficulty, an octave down still
+  scores, a tritone off and silence are Awful, the difficulty sets the
+  tolerance, and a late singer scores less.
 
 A real SDL virtual-controller test plays the demo through the normal input path:
 
@@ -778,6 +891,10 @@ the software works together, not physical sound or output latency.
 ## Source map
 
 - `src/song.cpp`: chart/MIDI parsing, metadata, tempo conversions, stem discovery.
+- `include/vocals.hpp`, `src/vocals.cpp`: vocal parts read from the MIDI, and their scoring.
+- `include/pitch.hpp`, `src/pitch.cpp`: the pitch and onset detector.
+- `include/mic.hpp`, `src/mic.cpp`: microphone capture on its own thread (SDL on desktop, libnx audin on Switch).
+- `include/vocal_lane.hpp`, `src/vocal_lane.cpp`: the vocal lane and its lyrics.
 - `include/game.hpp`: timing judgement, sustains, combo, star power and rock meter.
 - `include/clock.hpp`: the song clock.
 - `include/calibration.hpp`: tap-along offset calibration.
