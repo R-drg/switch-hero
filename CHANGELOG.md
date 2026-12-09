@@ -1,4 +1,23 @@
 # Changelog
+## Unreleased
+
+### Song list
+- The song list cache keeps each song's album, genre, year, source, length and
+  guitar difficulty from song.ini, still without opening the chart. The first
+  start after updating scans the card once to fill them in.
+- Search the song list: ZL (the guitar's Minus in Wii guitar mode, / on a
+  keyboard) opens the Switch's keyboard and the list keeps only the songs
+  whose title, artist or album holds every word typed, ignoring case, accents
+  and punctuation. The search and how many songs it found stay on screen; B
+  clears it before leaving the list.
+- Sort and group the song list as Rock Band 3 does: ZR now steps through
+  title, artist, year, genre, source, length, guitar difficulty and stars,
+  and the list shows a header over each group (letters, artists, decades,
+  genres, the game or pack a song comes from, length bands, difficulty 0 to 6
+  and star counts). The cursor skips the headers, the top group's header stays
+  pinned, and left/right jump between groups. Titles and artists sort without
+  a leading "The", accents or punctuation.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the

@@ -106,7 +106,7 @@ struct Settings {
     // the first switch to reach for when frames drop.
     bool filmGrain = true;
     bool stage = true; // the band, lights and crowd behind the highway
-    int sortMode = 0;           // song list order: 0 title, 1 artist, 2 best stars
+    int sortMode = 0;           // song list order, a ListOrder: 0 title, 1 artist, 2 best stars, then the groupings
     int hitWindow = 1;          // 0 strict, 1 normal, 2 lenient
     // Volumes run 0 to 10.
     int musicVolume = 10, sfxVolume = 8;
@@ -168,7 +168,7 @@ struct Settings {
             if (k == "stage")
                 stage = v != 0;
             if (k == "sort_mode")
-                sortMode = whole(v, 0, 2);
+                sortMode = whole(v, 0, ListOrders - 1);
             if (k == "hit_window")
                 hitWindow = whole(v, 0, 2);
             if (k == "music_volume")
@@ -282,6 +282,14 @@ std::string bindingName(int n) {
     if (n == 14)
         return "RIGHT";
     return "BTN " + std::to_string(n);
+}
+// The song list's search button: ZL, or in Wii guitar mode, where ZL is the
+// red fret, X, which is how the guitar's Minus arrives. -1 when a rebound
+// guitar fret sits on X.
+int searchButton(const Settings &s) {
+    if (!s.wiiGuitar)
+        return 32;
+    return std::find(s.guitar.frets.begin(), s.guitar.frets.end(), 3) == s.guitar.frets.end() ? 3 : -1;
 }
 class Controller {
   public:
@@ -1781,41 +1789,70 @@ int main(int argc, char **argv) {
         std::array<int, Controller::maxPlayers> seatShownMisses{};
         std::array<bool, Controller::maxPlayers> seatWasPower{};
         size_t selected = 0, trackIndex = 0;
-        // Song list order, and the groups left/right jump between: first letters
-        // of the title or artist, or star counts when sorted by best stars.
-        static const char *const sortNames[] = {"TITLE", "ARTIST", "STARS"};
-        auto groupOf = [&](const Entry &e) -> std::string {
-            if (settings.sortMode == 2) {
-                const int stars = scores.bestStars(e.folder.filename().string());
-                return stars < 0 ? "NEW" : std::to_string(stars) + "*";
+        // Song list orders (see sortLibrary), by ListOrder.
+        static const char *const sortNames[] = {"TITLE", "ARTIST", "STARS", "YEAR",
+                                                "GENRE", "SOURCE", "LENGTH", "DIFFICULTY"};
+        static_assert(sizeof sortNames / sizeof *sortNames == ListOrders, "a name for every order");
+        auto listOrder = [&] { return ListOrder(settings.sortMode); };
+        // Every song's best stars, which the Stars order needs; the others don't.
+        auto bestStars = [&] {
+            std::vector<int> stars;
+            if (listOrder() == ListOrder::Stars) {
+                stars.reserve(entries.size());
+                for (const auto &e : entries)
+                    stars.push_back(scores.bestStars(e.folder.filename().string()));
             }
-            return std::string(1, jumpLetter(sortKey(settings.sortMode == 1 ? e.artist : e.name)));
+            return stars;
+        };
+        // A group header as it reads in the current language.
+        auto groupText = [](const ListGroup &g) {
+            return g.arg.empty() ? std::string(tr(g.label.c_str())) : tr(g.label.c_str(), g.arg);
+        };
+        // The song search (see searchLibrary): what was searched for, and the
+        // songs the list shows, as positions in `entries` in list order: the
+        // ones the search finds, or every song when there is no search.
+        // `searchShown` is the search `visible` was made for; `searchBefore`
+        // the one to go back to when typing one on desktop is cancelled.
+        std::string songSearch, searchShown, searchBefore;
+        std::vector<size_t> visible;
+        // The selected song's row in `visible`, or the row after it when the
+        // search does not find it.
+        auto visibleRow = [&]() {
+            return size_t(std::lower_bound(visible.begin(), visible.end(), selected) - visible.begin());
+        };
+        auto listed = [&]() { return visibleRow() < visible.size() && visible[visibleRow()] == selected; };
+        // What the list draws: the songs in `visible`, each group under a header.
+        std::vector<ListRow> listing;
+        // The selected song's row in `listing`.
+        auto listingRow = [&]() {
+            auto r = size_t(std::lower_bound(listing.begin(), listing.end(), selected,
+                                             [](const ListRow &row, size_t s) { return row.entry < s; }) -
+                            listing.begin());
+            while (r < listing.size() && listing[r].header)
+                ++r; // a header carries the song under it
+            return r;
+        };
+        // Searches the list as it is now. The selected song stays selected if
+        // the search finds it; otherwise the cursor goes to the first song found
+        // or, with `nearest`, to the one closest below where it was.
+        auto refilter = [&](bool nearest) {
+            visible = searchLibrary(entries, songSearch);
+            searchShown = songSearch;
+            listing = listRows(entries, visible, listOrder(), bestStars());
+            if (!visible.empty() && !listed())
+                selected = nearest ? visible[std::min(visibleRow(), visible.size() - 1)] : visible.front();
         };
         auto sortEntries = [&]() {
             const fs::path keep = selected < entries.size() ? entries[selected].folder : fs::path();
-            struct Keyed {
-                std::string primary, title;
-                int stars;
-                Entry entry;
-            };
-            std::vector<Keyed> keyed;
-            keyed.reserve(entries.size());
-            for (auto &e : entries)
-                keyed.push_back({sortKey(settings.sortMode == 1 ? e.artist : e.name), sortKey(e.name),
-                                 settings.sortMode == 2 ? scores.bestStars(e.folder.filename().string()) : 0, std::move(e)});
-            std::stable_sort(keyed.begin(), keyed.end(), [&](const Keyed &a, const Keyed &b) {
-                if (a.stars != b.stars)
-                    return a.stars > b.stars; // most stars first, unplayed last
-                if (a.primary != b.primary)
-                    return a.primary < b.primary;
-                return a.title < b.title;
-            });
-            entries.clear();
-            for (auto &k : keyed)
-                entries.push_back(std::move(k.entry));
+            std::vector<Entry> sorted;
+            sorted.reserve(entries.size());
+            for (size_t i : sortLibrary(entries, listOrder(), bestStars()))
+                sorted.push_back(std::move(entries[i]));
+            entries = std::move(sorted);
             for (size_t i = 0; i < entries.size(); ++i)
                 if (entries[i].folder == keep)
                     selected = i;
+            refilter(true);
         };
         std::string jumpLabel;
         double jumpShownAt = -1;
@@ -1842,6 +1879,9 @@ int main(int argc, char **argv) {
         std::vector<std::string> parts;
         int selectStep = 1, partRow = 0, diffRow = 3;
         uint64_t previousButtons = 0;
+        // Set when the system keyboard has just closed: whatever is still held
+        // (the button that closed it) must not count as a press afterwards.
+        bool keyboardClosed = false;
         // Holding a direction (or the strum bar) in a menu repeats it: once
         // after a pause, then faster the longer it is held. When each held
         // direction started, and when it next repeats; since < 0 when released.
@@ -2121,6 +2161,29 @@ int main(int argc, char **argv) {
             loadPending = false;
             if (!entries.empty())
                 install(loadEntry(entries[selected].folder));
+        };
+        // A new search, or none when `text` is empty. The cursor stays on its
+        // song when the search finds it, and goes to the first song found if not.
+        auto applySearch = [&](const std::string &text) {
+            const size_t was = selected;
+            songSearch = text;
+            refilter(false);
+            if (selected != was)
+                selectEntry();
+        };
+        // The Switch asks with its system keyboard; on desktop the list follows
+        // the keys as they are typed.
+        auto openSongSearch = [&]() {
+#ifdef __SWITCH__
+            std::string text = songSearch;
+            if (askText(tr("Song, artist or album"), text))
+                applySearch(text);
+            keyboardClosed = true;
+#else
+            searchBefore = songSearch;
+            typing = true;
+            SDL_StartTextInput();
+#endif
         };
         auto loadInFlight = [&]() { return loadPending || loading.valid(); };
         // Finishes whatever load the selection is waiting on, blocking if it must.
@@ -2627,13 +2690,16 @@ int main(int argc, char **argv) {
                       event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
                 if (pressEvent && (!pressStamped || SDL_TICKS_PASSED(pressedAt, event.common.timestamp)))
                     pressedAt = event.common.timestamp, pressStamped = true;
-                if (typing && event.type == SDL_TEXTINPUT && query.size() < 100)
-                    query += event.text.text;
+                // Desktop typing goes into the song list's search there, and
+                // into the download search everywhere else.
+                std::string &typed = screen == Screen::Library ? songSearch : query;
+                if (typing && event.type == SDL_TEXTINPUT && typed.size() < 100)
+                    typed += event.text.text;
                 if (typing && event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_BACKSPACE)
-                    while (!query.empty()) {
+                    while (!typed.empty()) {
                         // Drop one whole UTF-8 character.
-                        const bool lead = (static_cast<unsigned char>(query.back()) & 0xC0) != 0x80;
-                        query.pop_back();
+                        const bool lead = (static_cast<unsigned char>(typed.back()) & 0xC0) != 0x80;
+                        typed.pop_back();
                         if (lead)
                             break;
                     }
@@ -3192,6 +3258,7 @@ int main(int argc, char **argv) {
                         ++libraryVersion;
                         saveLibrary();
                         selected = entries.empty() ? 0 : std::min(selected, entries.size() - 1);
+                        refilter(true); // on to the next song the search finds
                         ownedAt = -1; // the download list rechecks what is in the library
                         loadSelected();
                         message = goodNews = tr("Deleted {}", plainTitle(doomed.name));
@@ -3202,14 +3269,37 @@ int main(int argc, char **argv) {
                         audio.playSfx(Sfx::Back);
                     }
                 }
+            } else if (screen == Screen::Library && typing) {
+                // Desktop search typing: the list follows every key. Enter keeps
+                // the search; Escape puts back the one from before.
+                if (songSearch != searchShown)
+                    applySearch(songSearch);
+                if (key(SDL_SCANCODE_RETURN) || key(SDL_SCANCODE_KP_ENTER)) {
+                    typing = false;
+                    audio.playSfx(Sfx::Select, .7f);
+                } else if (key(SDL_SCANCODE_ESCAPE)) {
+                    typing = false;
+                    applySearch(searchBefore);
+                    audio.playSfx(Sfx::Back);
+                }
             } else if (screen == Screen::Library) {
                 // In Wii guitar mode X is the guitar's Minus (the patch maps it
-                // there for star power), so only the blue fret deletes.
-                if (!entries.empty() && ((!settings.wiiGuitar && press(3)) || (guitarMenu && press(blueFret)) ||
-                                         key(SDL_SCANCODE_DELETE) ||
-                                         key(SDL_SCANCODE_X))) {
+                // there for star power), so only the blue fret deletes; there
+                // the guitar's Minus searches instead (see searchButton).
+                const bool searchPressed =
+                    (searchButton(settings) >= 0 && press(searchButton(settings))) || key(SDL_SCANCODE_SLASH);
+                if (!visible.empty() && ((!settings.wiiGuitar && press(3)) || (guitarMenu && press(blueFret)) ||
+                                       key(SDL_SCANCODE_DELETE) ||
+                                       key(SDL_SCANCODE_X))) {
                     confirmDelete = true, deleteRow = 0;
                     audio.playSfx(Sfx::Toggle);
+                } else if (searchPressed && !entries.empty()) {
+                    audio.playSfx(Sfx::Select, .7f);
+                    openSongSearch();
+                } else if (back && !songSearch.empty()) {
+                    // Back clears a search first, staying on the song it found.
+                    applySearch("");
+                    audio.playSfx(Sfx::Back);
                 } else if (back) {
                     audio.playSfx(Sfx::Back);
                     message.clear();
@@ -3218,46 +3308,27 @@ int main(int argc, char **argv) {
                     multiplayer = false;
                     multi.reset();
                     screen = Screen::Main;
-                } else if (!entries.empty()) {
+                } else if (!visible.empty()) {
+                    const size_t n = visible.size();
                     if (up || down) {
-                        const size_t n = entries.size();
-                        selected = (selected + n + (down ? 1 : n - 1)) % n;
+                        selected = visible[(visibleRow() + n + (down ? 1 : n - 1)) % n];
                         selectEntry();
                         audio.playSfx(Sfx::Move);
                     }
-                    // Left/right jump between letter groups (or star groups): right
-                    // to the start of the next one, left back to the start of this
-                    // one, or of the previous one when already there.
+                    // Left/right jump between groups (see jumpTarget), landing on
+                    // the first song under the group's header.
                     if (left || right) {
-                        const size_t n = entries.size();
-                        auto startOf = [&](size_t i) {
-                            const std::string g = groupOf(entries[i]);
-                            while (i > 0 && groupOf(entries[i - 1]) == g)
-                                --i;
-                            return i;
-                        };
-                        size_t target = selected;
-                        if (right) {
-                            const std::string g = groupOf(entries[selected]);
-                            target = selected;
-                            while (target < n && groupOf(entries[target]) == g)
-                                ++target;
-                            if (target == n)
-                                target = 0;
-                        } else {
-                            target = startOf(selected);
-                            if (target == selected)
-                                target = startOf(selected == 0 ? n - 1 : selected - 1);
-                        }
-                        if (target != selected) {
-                            selected = target;
+                        const size_t target = jumpTarget(listing, listingRow(), right);
+                        if (listing[target + 1].entry != selected) {
+                            selected = listing[target + 1].entry;
                             selectEntry();
                         }
-                        jumpLabel = tr(groupOf(entries[selected])), jumpShownAt = now();
+                        const ListGroup &g = listing[target].group;
+                        jumpLabel = g.letter ? std::string(1, g.letter) : groupText(g), jumpShownAt = now();
                         audio.playSfx(Sfx::Move);
                     }
                     if (press(settings.wiiGuitar ? settings.guitar.frets[4] : 33) || key(SDL_SCANCODE_Z)) {
-                        settings.sortMode = (settings.sortMode + 1) % 3;
+                        settings.sortMode = int(nextListOrder(listOrder()));
                         sortEntries(); // the same song stays selected
                         jumpLabel = tr(sortNames[settings.sortMode]), jumpShownAt = now();
                         audio.playSfx(Sfx::Toggle);
@@ -3473,6 +3544,7 @@ int main(int argc, char **argv) {
                             if (downloads.downloads != downloadsSeen) {
                                 downloadsSeen = downloads.downloads;
                                 scanLibrary(entries);
+                                songSearch.clear(); // a search could hide the new song
                                 sortEntries();
                                 for (size_t i = 0; i < entries.size(); ++i)
                                     if (entries[i].folder.filename() == downloads.lastFolder)
@@ -4254,7 +4326,8 @@ int main(int argc, char **argv) {
                             selected = i, kept = true;
                     if (!kept)
                         selected = entries.empty() ? 0 : std::min(selected, entries.size() - 1);
-                    sortEntries(); // the kept song stays selected
+                    sortEntries(); // the kept song stays selected, if the search still finds it
+                    kept = kept && selected < entries.size() && entries[selected].folder == keep;
                     ++libraryVersion;
                     ownedAt = -1; // the download list rechecks what is in the library
                     // The song under the cursor went away: load whatever is there now,
@@ -4386,7 +4459,7 @@ int main(int argc, char **argv) {
             // settles, fades in, and fades out again before looping, so browsing
             // quickly never stutters audio on and off.
             audio.setVolumes(settings.musicVolume / 10.0f, settings.sfxVolume / 10.0f);
-            if (screen == Screen::Library || screen == Screen::Select) {
+            if ((screen == Screen::Library && !visible.empty()) || screen == Screen::Select) {
                 const std::string folder = song ? song->folder.string() : std::string();
                 if (previewActive && previewFolder != folder) {
                     audio.stop();
@@ -5065,24 +5138,45 @@ int main(int argc, char **argv) {
             } else if (screen == Screen::Library) {
                 wall(ui, ink::crt);
                 text(58, 24, tr(practiceMode ? "PRACTICE" : battleRun && multiplayer ? "BATTLE" : "QUICKPLAY"), stencil(74, ink::chrome, {116, 122, 138, 255}));
-                text(72, 110, tr("pick a track off the mixtape"), marker(26, {198, 200, 212, 255}, -3));
-                text(470, 118, "\\m/", marker(34, {150, 152, 166, 255}, -14));
+                const bool searching = !songSearch.empty() || typing;
+                if (searching) {
+                    // The search in place of the tagline, a caret blinking while it is typed.
+                    std::string what = songSearch;
+                    if (typing && std::fmod(ui, 1.0) < .55)
+                        what += "_";
+                    auto line = marker(26, ink::acid, -3);
+                    line.maxWidth = 560;
+                    text(72, 110, tr("searching \"{}\"", what), line);
+                } else {
+                    text(72, 110, tr("pick a track off the mixtape"), marker(26, {198, 200, 212, 255}, -3));
+                    text(470, 118, "\\m/", marker(34, {150, 152, 166, 255}, -14));
+                }
                 if (!entries.empty()) {
                     // Current order, on a strip of tape like a label on the case.
                     tape(690, 66, 230, 46, -2.5f);
+                    const std::string order = tr("by {}", tr(sortNames[settings.sortMode]));
                     auto by = marker(22, ink::marker, -2.5f);
-                    by.align = Align::Center;
-                    text(690, 50, tr("by {}", tr(sortNames[settings.sortMode])), by);
+                    by.align = Align::Center, by.size = fitSize(order, by, 200);
+                    text(690, 50 + (22 - by.size) / 2, order, by);
                 }
                 star(1246, 186, 16, 12, {255, 198, 44, 255}, {18, 18, 22, 255});
                 star(28, 322, 13, -8, {226, 32, 44, 255}, {18, 18, 22, 255});
                 tape(1128, 74, 210, 54, 3.5f);
                 {
+                    const std::string count = searching ? tr("{} OF {} SONGS", visible.size(), entries.size())
+                                                        : tr(entries.size() == 1 ? "{} SONG" : "{} SONGS", entries.size());
                     auto s = marker(26, ink::marker, 3.5f);
-                    s.align = Align::Center;
-                    text(1128, 58, tr(entries.size() == 1 ? "{} SONG" : "{} SONGS", entries.size()), s);
+                    s.align = Align::Center, s.size = fitSize(count, s, 180);
+                    text(1128, 58 + (26 - s.size) / 2, count, s);
                 }
-                if (entries.empty()) {
+                if (!entries.empty() && visible.empty()) {
+                    plate(230, 250, 820, 190);
+                    text(640, 285, tr("NOTHING FOUND"), [] { auto s = stencil(52); s.align = Align::Center; return s; }());
+                    auto line = body(20, ink::dim);
+                    line.align = Align::Center, line.maxWidth = 760;
+                    text(640, 360, tr("No title, artist or album has every word of \"{}\"", songSearch), line);
+                    text(640, 392, tr("Search again, or go back to see every song"), line);
+                } else if (entries.empty()) {
                     plate(230, 250, 820, 230);
                     text(640, 285, tr("NO SONGS FOUND"), [] { auto s = stencil(52); s.align = Align::Center; return s; }());
                     auto line1 = body(20, ink::dim);
@@ -5096,13 +5190,57 @@ int main(int argc, char **argv) {
                     line2.align = Align::Center;
                     text(640, 468, tr("or press + to download charts"), line2);
                 } else {
-                    const int rows = 6;
-                    int first = std::clamp(int(selected) - rows / 2, 0, std::max(0, int(entries.size()) - rows));
-                    for (int row = 0; row < rows && first + row < int(entries.size()); ++row) {
-                        const int index = first + row;
-                        const bool on = size_t(index) == selected;
-                        const float cy = 228 + row * 72, cx = 380 + (on ? 22 : 0);
-                        const float angle = (hash01(uint32_t(index) * 61) - .5f) * 3;
+                    // Songs on strips of tape, each group under a stencilled header.
+                    // The cursor sits mid-list where it can, and the rows fill
+                    // the space from whichever end the list has left.
+                    constexpr float top = 192, height = 432, songH = 72, headH = 44;
+                    auto rowH = [&](size_t r) { return listing[r].header ? headH : songH; };
+                    const size_t at = std::min(listingRow(), listing.size() - 1);
+                    size_t first = at, last = at + 1;
+                    float used = 0;
+                    auto fill = [&](float room) {
+                        first = at, last = at + 1, used = songH;
+                        while (first > 0 && used + rowH(first - 1) <= (room + songH) / 2)
+                            used += rowH(--first);
+                        while (last < listing.size() && used + rowH(last) <= room)
+                            used += rowH(last++);
+                        while (first > 0 && used + rowH(first - 1) <= room)
+                            used += rowH(--first);
+                    };
+                    fill(height);
+                    // When the top row is mid-group, its header stays pinned above it.
+                    size_t pinned = listing.size();
+                    if (!listing[first].header) {
+                        fill(height - headH);
+                        if (!listing[first].header)
+                            for (pinned = first; listing[pinned].header == false;)
+                                --pinned; // the list starts with a header
+                        else
+                            while (last < listing.size() && used + rowH(last) <= height)
+                                used += rowH(last++);
+                    }
+                    float y = top;
+                    auto header = [&](size_t r) {
+                        const std::string head = groupText(listing[r].group);
+                        auto st = stencil(24, ink::chrome, ink::steel);
+                        st.maxWidth = 560;
+                        text(96, y + 12, head, st);
+                        const float w = std::min(560.0f, measure(head, Face::Stencil, 24));
+                        rect(96 + w + 16, y + 25, std::max(0.0f, 590 - w), 2, alpha(ink::acid, .45f));
+                        y += headH;
+                    };
+                    if (pinned < listing.size())
+                        header(pinned);
+                    for (size_t r = first; r < last; ++r) {
+                        if (listing[r].header) {
+                            header(r);
+                            continue;
+                        }
+                        const size_t index = listing[r].entry;
+                        const bool on = index == selected;
+                        const float cy = y + songH / 2, cx = 380 + (on ? 22 : 0);
+                        y += songH;
+                        const float angle = (hash01(uint32_t(r) * 61) - .5f) * 3;
                         if (on)
                             glow(cx, cy, 760, 130, alpha(ink::acid, .22f));
                         tape(cx, cy, 620, 66, angle, on ? 1.0f : .66f);
@@ -5132,12 +5270,12 @@ int main(int argc, char **argv) {
                     }
                     if (first > 0)
                         text(380, 176, "^", marker(28, ink::faint));
-                    if (first + rows < int(entries.size()))
+                    if (last < listing.size())
                         text(380, 632, "v", marker(28, ink::faint));
                     {
                         auto pos = marker(22, ink::faint, -2);
                         pos.align = Align::Right;
-                        text(692, 636, std::to_string(selected + 1) + " / " + std::to_string(entries.size()), pos);
+                        text(692, 636, std::to_string(visibleRow() + 1) + " / " + std::to_string(visible.size()), pos);
                     }
                     // Cover art tucked behind the disc, like a sleeve in the case.
                     photo(albumArt, 878, 286, 236, -9 + hash01(uint32_t(selected) * 977) * 7);
@@ -5206,11 +5344,13 @@ int main(int argc, char **argv) {
                     text(60, 644, message, marker(22, messageInk(), -1));
                 // The group a jump landed on, or the new order, stamped over the list.
                 if (const float pop = decay(ui - jumpShownAt, .7); pop > 0 && !confirmDelete) {
-                    auto big = stencil(jumpLabel.size() > 2 ? 90.0f : 150.0f, ink::chrome, {116, 122, 138, 255});
+                    const float size = jumpLabel.size() > 2 ? 90.0f : 150.0f;
+                    auto big = stencil(size, ink::chrome, {116, 122, 138, 255});
+                    big.size = fitSize(jumpLabel, big, 680); // a genre or source name can be long
                     big.align = Align::Center, big.glow = alpha(ink::blood, .8f * pop), big.glowSpread = 1.25f;
                     big.top = alpha(big.top, std::min(1.0f, pop * 2)), big.bottom = alpha(big.bottom, std::min(1.0f, pop * 2));
                     big.outline = alpha(big.outline, std::min(1.0f, pop * 2));
-                    text(380, 330 - 30 * (1 - pop), jumpLabel, big);
+                    text(380, 330 - 30 * (1 - pop) + (size - big.size) / 2, jumpLabel, big);
                 }
                 if (confirmDelete && selected < entries.size()) {
                     // Deleting is permanent, so it says exactly what goes and
@@ -5233,13 +5373,20 @@ int main(int argc, char **argv) {
                     text(640, 378, entries[selected].folder.filename().string(), path);
                     menu(640, 448, 62, {tr("KEEP IT"), tr("DELETE")}, deleteRow, ui, 360, 30);
                     hints({{glyphAccept, tr("CONFIRM")}, {glyphBack, tr("CANCEL")}});
-                } else
-                    hints({{glyphAccept, tr("SELECT SONG")},
-                           {glyphBack, tr("BACK")},
-                           {glyphAlt, tr("OPTIONS")},
-                           {"+", tr("DOWNLOAD")},
-                           {settings.wiiGuitar ? fretGlyph(3) : "X", tr("DELETE")},
-                           {settings.wiiGuitar ? fretGlyph(4) : "ZR", tr("SORT")}});
+                } else if (typing)
+                    hints({{"ENT", tr("SEARCH")}, {"ESC", tr("CANCEL")}}); // desktop typing only
+                else {
+                    std::vector<std::pair<std::string, std::string>> items = {
+                        {glyphAccept, tr("SELECT SONG")},
+                        {glyphBack, tr(songSearch.empty() ? "BACK" : "CLEAR SEARCH")},
+                        {glyphAlt, tr("OPTIONS")},
+                        {"+", tr("DOWNLOAD")},
+                        {settings.wiiGuitar ? fretGlyph(3) : "X", tr("DELETE")},
+                        {settings.wiiGuitar ? fretGlyph(4) : "ZR", tr("SORT")}};
+                    if (searchButton(settings) >= 0)
+                        items.push_back({settings.wiiGuitar ? "-" : "ZL", tr("SEARCH")});
+                    hints(items);
+                }
             } else if (screen == Screen::Settings) {
                 wall(ui, ink::crt);
                 text(58, 24, tr("OPTIONS"), stencil(78, ink::chrome, {116, 122, 138, 255}));
@@ -6867,7 +7014,15 @@ int main(int argc, char **argv) {
                     session->meter = .7;
                 if (frames == 0 && o == "menu")
                     screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
-                else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
+                else if (frames == 0 && o == "library") {
+                    // The song list: SWITCH_HERO_OPEN=library [SWITCH_HERO_SEARCH=text]
+                    // [SWITCH_HERO_TYPING=1, as if the search were still being typed].
+                    screen = Screen::Library;
+                    if (const char *q = std::getenv("SWITCH_HERO_SEARCH"))
+                        applySearch(q);
+                    if (std::getenv("SWITCH_HERO_TYPING"))
+                        searchBefore = songSearch, typing = true;
+                } else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
                     if (o == "setup") {
                         careerSetup = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 2, careerBand = career::bandName(careerSeed);
                     } else {
@@ -6908,7 +7063,8 @@ int main(int argc, char **argv) {
             for (auto *t : retired)
                 SDL_DestroyTexture(t);
             retired.clear();
-            previousButtons = buttons;
+            previousButtons = keyboardClosed ? ~uint64_t(0) : buttons;
+            keyboardClosed = false;
             for (int i = 0; i < SDL_NUM_SCANCODES; ++i)
                 previousKeys[i] = keys[i];
             if (smoke) SDL_Delay(16);
