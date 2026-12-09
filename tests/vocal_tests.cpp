@@ -1,9 +1,12 @@
-// Vocals: the chart read from PART VOCALS and HARM1-3.
+// Vocals: the chart read from PART VOCALS and HARM1-3, and the pitch detector.
+#include "pitch.hpp"
 #include "vocals.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 
 using namespace fret;
@@ -96,6 +99,40 @@ std::string chartFile() {
     return std::string("MThd\x00\x00\x00\x06\x00\x01\x00\x05\x01\xe0", 14) + tracks;
 }
 
+// A singer that follows a part: a sine on each note's target pitch (slides
+// glide), `semitones` away from it, `late` seconds behind, with a short burst
+// of noise on each scored percussion note when `taps`, and claps at `claps`.
+std::vector<float> sing(const VocalPart &part, double seconds, float semitones, double late, bool taps,
+                        std::vector<double> claps = {}) {
+    const int rate = 48000;
+    std::vector<float> out(size_t(seconds * rate), 0.0f);
+    double phase = 0;
+    for (size_t i = 0; i < out.size(); ++i) {
+        const double t = double(i) / rate - late;
+        const VocalNote *on = nullptr;
+        for (const auto &n : part.notes)
+            if (t >= (n.slide ? std::min(n.time, n.glideStart) : n.time) && t < n.end)
+                on = &n;
+        if (!on)
+            continue;
+        const double hz = hzFromMidi(targetPitch(*on, t) + semitones);
+        phase += 2 * 3.14159265358979 * hz / rate;
+        out[i] = float(.1 * std::sin(phase) + .03 * std::sin(2 * phase));
+    }
+    std::mt19937 random(7);
+    std::uniform_real_distribution<float> noise(-.6f, .6f);
+    auto burst = [&](double at) {
+        for (size_t i = size_t(std::max(0.0, at) * rate), k = 0; k < size_t(.015 * rate) && i < out.size(); ++i, ++k)
+            out[i] += noise(random);
+    };
+    if (taps)
+        for (const auto &p : part.percussion)
+            if (p.scored)
+                burst(p.time + late);
+    for (double at : claps)
+        burst(at);
+    return out;
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -167,6 +204,76 @@ int main(int argc, char **argv) {
         check(low <= 69 - 2.5f && high >= 72 + 2.5f && high - low >= 15 - 1e-4, "the range after a shift fits its notes");
         laneRange(windows, 5.5 + .125, low, high);
         check(low < windows[1].low || high > windows[1].high, "the range slides in");
+
+        {
+            // Sines land within a tenth of a semitone, at 48 and 44.1 kHz.
+            for (int rate : {48000, 44100})
+                for (double hz : {82.41, 110.0, 196.0, 261.63, 440.0, 659.26, 880.0, 1046.5}) {
+                    PitchDetector d(rate);
+                    std::vector<float> x(size_t(rate / 2));
+                    for (size_t i = 0; i < x.size(); ++i)
+                        x[i] = float(.3 * std::sin(2 * 3.14159265358979 * hz * double(i) / rate));
+                    std::vector<PitchFrame> frames;
+                    d.feed(x.data(), x.size(), 0, frames);
+                    check(frames.size() >= 40, "a frame every 10 ms");
+                    std::vector<float> pitches;
+                    for (const auto &f : frames)
+                        if (f.pitch >= 0)
+                            pitches.push_back(f.pitch);
+                    check(pitches.size() == frames.size(), "a steady sine is voiced throughout");
+                    std::sort(pitches.begin(), pitches.end());
+                    near(pitches.front(), midiFromHz(hz), .1, "a sine's pitch, low side");
+                    near(pitches.back(), midiFromHz(hz), .1, "a sine's pitch, high side");
+                }
+            PitchDetector d(48000);
+            std::vector<float> x(48000, 0.0f);
+            std::vector<PitchFrame> frames;
+            d.feed(x.data(), x.size(), 0, frames);
+            check(std::all_of(frames.begin(), frames.end(), [](const PitchFrame &f) { return f.pitch < 0 && !f.onset; }),
+                  "silence is unvoiced");
+            // White noise has no pitch.
+            std::mt19937 random(3);
+            std::uniform_real_distribution<float> noise(-.3f, .3f);
+            for (auto &v : x)
+                v = noise(random);
+            frames.clear();
+            d.reset();
+            d.feed(x.data(), x.size(), 0, frames);
+            const auto voiced = std::count_if(frames.begin(), frames.end(), [](const PitchFrame &f) { return f.pitch >= 0; });
+            check(voiced * 20 < std::ptrdiff_t(frames.size()), "noise is unvoiced");
+            // A quiet hum under the gate is not a voice.
+            for (size_t i = 0; i < x.size(); ++i)
+                x[i] = float(.0005 * std::sin(2 * 3.14159265358979 * 220 * double(i) / 48000));
+            frames.clear();
+            d.reset();
+            d.feed(x.data(), x.size(), 0, frames);
+            check(std::all_of(frames.begin(), frames.end(), [](const PitchFrame &f) { return f.pitch < 0; }),
+                  "below the gate is unvoiced");
+            // One clap, one onset, where it happened.
+            std::fill(x.begin(), x.end(), 0.0f);
+            for (size_t i = 24000; i < 24000 + 600; ++i)
+                x[i] = noise(random) * 2;
+            frames.clear();
+            d.reset();
+            d.feed(x.data(), x.size(), 10, frames);
+            std::vector<double> onsets;
+            for (const auto &f : frames)
+                if (f.onset)
+                    onsets.push_back(f.time);
+            check(onsets.size() == 1, "a clap is one onset");
+            near(onsets[0], 10.5, .05, "at the clap");
+            // The cost, for the README: seconds of work per second of singing.
+            const auto audio = sing(lead, 13, 0, 0, false);
+            const auto started = std::chrono::steady_clock::now();
+            PitchDetector timed(48000);
+            for (int round = 0; round < 3; ++round)
+                for (size_t at = 0; at < audio.size(); at += 1024) {
+                    frames.clear();
+                    timed.feed(audio.data() + at, std::min<size_t>(1024, audio.size() - at), 0, frames);
+                }
+            const double spent = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            std::cout << "pitch detector: " << spent / (3 * 13) * 1000 << " ms per second of audio\n";
+        }
 
         fs::remove_all(dir);
         std::cout << checks << " vocal checks passed\n";
