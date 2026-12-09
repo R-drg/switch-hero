@@ -33,9 +33,20 @@ int rangeOf(const std::vector<Phrase> &ranges, Tick tick) {
 // pauses of two beats.
 std::vector<Phrase> scoringRanges(const VocalPart &part, const std::vector<Phrase> &markers, int resolution) {
     std::vector<Phrase> out = markers;
+    // A note that comes in just ahead of a marked phrase and runs into it
+    // belongs to it: harmonies score on HARM1's markers and often start a
+    // little before them.
+    for (const auto &n : part.notes) {
+        if (rangeOf(out, n.tick) >= 0)
+            continue;
+        auto next = std::upper_bound(out.begin(), out.end(), n.tick, [](Tick t, const Phrase &p) { return t < p.start; });
+        if (next != out.end() && next->start < n.endTick)
+            next->start = next == out.begin() ? n.tick : std::max(n.tick, (next - 1)->end);
+    }
+    const std::vector<Phrase> marked = out;
     Phrase open{-1, -1};
     for (const auto &n : part.notes) {
-        if (rangeOf(markers, n.tick) >= 0)
+        if (rangeOf(marked, n.tick) >= 0)
             continue;
         if (open.start >= 0 && n.tick - open.end <= 2 * resolution) {
             open.end = std::max(open.end, n.endTick);
@@ -370,6 +381,8 @@ VocalSession::VocalSession(const Song &s, const VocalPart &p, int d)
     : song(&s), part(&p), difficulty(d), tuning(VocalTuning::of(d)), phrases(p.phrases.size()),
       noteCredit(p.notes.size(), 0), noteFrom(p.notes.size()), noteTo(p.notes.size()),
       percussionDone(p.percussion.size(), 0) {
+    for (size_t k = 0; k < phrases.size(); ++k)
+        phrases[k].until = p.phrases[k].endTime;
     const auto &notes = p.notes;
     auto startOf = [&](size_t i) { return notes[i].slide ? std::min(notes[i].time, notes[i].glideStart) : notes[i].time; };
     for (size_t i = 0; i < notes.size(); ++i) {
@@ -382,10 +395,11 @@ VocalSession::VocalSession(const Song &s, const VocalPart &p, int d)
         if (notes[i].phrase < 0)
             continue;
         auto &ph = phrases[size_t(notes[i].phrase)];
+        ph.until = std::max(ph.until, end); // a note running past its phrase is sung to its end
         ph.needed += (end - start) * tuning.share;
         ph.size += notes[i].slide ? 0 : 1;
         if (!notes[i].talkie)
-            pitched += end - start;
+            ph.pitched += end - start;
     }
     for (const auto &pc : p.percussion)
         if (pc.scored) {
@@ -400,11 +414,6 @@ void VocalSession::startAt(double time) {
     for (size_t k = 0; k < phrases.size(); ++k)
         if (part->phrases[k].time < time && phrases[k].rating == -1)
             phrases[k].rating = -2;
-    for (size_t i = 0; i < part->notes.size(); ++i) {
-        const auto &n = part->notes[i];
-        if (n.phrase >= 0 && phrases[size_t(n.phrase)].rating == -2 && !n.talkie)
-            pitched -= n.end - (n.slide ? std::min(n.time, n.glideStart) : n.time);
-    }
     for (size_t i = 0; i < part->percussion.size(); ++i)
         if (part->percussion[i].scored && part->percussion[i].time < time)
             percussionDone[i] = 1, --percussionTotal;
@@ -414,7 +423,7 @@ void VocalSession::sing(const SungFrame &f) {
     // Frames come in order, so once one lands past a phrase (and past the
     // frames its last note takes) nothing more can change it: it is rated
     // now, before this frame can deploy overdrive over it.
-    while (nextPhrase < phrases.size() && f.time > part->phrases[nextPhrase].endTime + reach) {
+    while (nextPhrase < phrases.size() && f.time > phrases[nextPhrase].until + reach) {
         if (phrases[nextPhrase].rating == -1)
             rate(nextPhrase, f.time);
         ++nextPhrase;
@@ -448,7 +457,7 @@ void VocalSession::sing(const SungFrame &f) {
             noteCredit[cursor] += float(add);
             ph.credit += add;
             if (!n.talkie)
-                onPitch += add;
+                ph.onPitch += add;
         }
     }
     if (!f.onset)
@@ -495,7 +504,7 @@ void VocalSession::update(double time) {
         if (power <= 0)
             powerActive = false;
     }
-    while (nextPhrase < phrases.size() && time > part->phrases[nextPhrase].endTime + rateDelay) {
+    while (nextPhrase < phrases.size() && time > phrases[nextPhrase].until + rateDelay) {
         if (phrases[nextPhrase].rating == -1)
             rate(nextPhrase, time);
         ++nextPhrase;
@@ -527,6 +536,7 @@ void VocalSession::rate(size_t k, double time) {
     if (part->phrases[k].overdrive && r >= int(VocalRating::Good))
         power = std::min(1.0, power + .25);
     ++ratings[size_t(r)];
+    onPitch += ph.onPitch, pitched += ph.pitched;
     ph.rating = r, ph.ratedAt = time, lastRated = int(k);
 }
 int VocalSession::phraseAt(double time) const {
@@ -537,7 +547,7 @@ int VocalSession::phraseAt(double time) const {
 bool VocalSession::betweenPhrases(double time) const {
     for (size_t k = 0; k < phrases.size(); ++k) {
         const auto &p = part->phrases[k];
-        if (phrases[k].needed > 0 && time >= p.time - .1 && time <= p.endTime + .1)
+        if (phrases[k].needed > 0 && time >= p.time - .1 && time <= phrases[k].until + .1)
             return false;
     }
     return true;
@@ -548,14 +558,12 @@ double VocalSession::fill(size_t k) const {
 }
 double VocalSession::accuracy() const {
     double got = 0, all = 0;
-    for (size_t k = 0; k < phrases.size(); ++k) {
-        if (phrases[k].needed <= 0 || phrases[k].rating == -2)
-            continue;
-        all += phrases[k].needed;
-        if (phrases[k].rating >= 0)
+    for (size_t k = 0; k < phrases.size(); ++k)
+        if (phrases[k].rating >= 0) {
+            all += phrases[k].needed;
             got += std::min(1.0, fill(k)) * phrases[k].needed;
-    }
-    return all > 0 ? got / all : 1;
+        }
+    return all > 0 ? got / all : 0;
 }
 int VocalSession::rated() const {
     int n = 0;

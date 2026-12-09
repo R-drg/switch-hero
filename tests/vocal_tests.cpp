@@ -96,7 +96,8 @@ std::string chartFile() {
     h2.note(480, 2400, 105);
     h2.note(480, 960, 64, "Ah"), h2.note(1000, 1440, 67, "+$"), h2.note(1800, 2200, 64, "ooh$");
     h3.meta(0, 3, "HARM3");
-    h3.note(2880, 3840, 52, "Mm");
+    // HARM3 comes in a little ahead of HARM1's phrase and runs past its end.
+    h3.note(2860, 5600, 52, "Mm");
     const std::string tracks = tempo.bytes() + lead.bytes() + h1.bytes() + h2.bytes() + h3.bytes();
     return std::string("MThd\x00\x00\x00\x06\x00\x01\x00\x05\x01\xe0", 14) + tracks;
 }
@@ -210,8 +211,9 @@ int main(int argc, char **argv) {
         const auto &h2 = song.vocals[Harmony2], &h3 = song.vocals[Harmony3];
         check(h2.phrases.size() == 2 && h3.phrases.size() == 2, "harmony parts share HARM1's phrases");
         check(h3.phrases[1].overdrive && h3.notes[0].phrase == 1, "and its overdrive");
+        near(h3.phrases[1].time, 2860 / 960.0, 1e-9, "a note just ahead of a phrase starts it");
         check(h2.notes[1].hidden && h2.lines.size() == 1 && h2.lines[0].line() == "Ah", "$ hides a lyric");
-        check(h3.lines.size() == 1 && h3.lines[0].line() == "Mm" && std::abs(h3.lines[0].startTime - 3) < 1e-9,
+        check(h3.lines.size() == 1 && h3.lines[0].line() == "Mm" && std::abs(h3.lines[0].startTime - 2860 / 960.0) < 1e-9,
               "a harmony outside every line shows on its phrase");
         check(std::string(vocalPartName(Harmony2)) == "Harmony 2", "part names");
 
@@ -381,7 +383,7 @@ int main(int argc, char **argv) {
             VocalSession s(song, song.vocals[Harmony3], 3);
             perform(s, sing(song.vocals[Harmony3], length, 0, 0, false));
             check(s.phrases[0].rating == -1 && s.phrases[1].rating == awesome && s.rated() == 1,
-                  "a harmony rests through phrases it does not sing");
+                  "a harmony rests through phrases it does not sing, and is rated after its last note");
         }
         {
             // Practice: phrases before the loop are set aside.
