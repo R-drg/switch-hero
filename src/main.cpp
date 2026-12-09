@@ -5986,6 +5986,8 @@ int main(int argc, char **argv) {
                         features.push_back(tr("open notes"));
                     if (c.tapNotes)
                         features.push_back(tr("tap notes"));
+                    if (c.vocals)
+                        features.push_back(tr("vocals"));
                     std::string featureLine;
                     for (const auto &f : features)
                         featureLine += (featureLine.empty() ? "" : "   ") + f;

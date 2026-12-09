@@ -611,6 +611,7 @@ const std::tuple<const char *, const char *, const char *> translationTable[] = 
     {"you hit {} ms late on average", "você tocou {} ms atrasado, em média", "has tocado {} ms tarde de media"},
     {"you hit {} ms early on average", "você tocou {} ms adiantado, em média", "has tocado {} ms antes de media"},
     // Vocals
+    {"vocals", "vocal", "voz"},
     {"Harmony 1", "Harmonia 1", "Armonía 1"},
     {"Harmony 2", "Harmonia 2", "Armonía 2"},
     {"Harmony 3", "Harmonia 3", "Armonía 3"},

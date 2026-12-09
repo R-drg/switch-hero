@@ -89,8 +89,7 @@ void readNotes(const json &c, Chart &chart) {
         drums = drums || (i.is_string() && i.get<std::string>() == "drums");
     if (drums)
         chart.otherParts.push_back("Drums");
-    if (flag(notes, "hasVocals") || number(c, "diff_vocals", -1) >= 0)
-        chart.otherParts.push_back("Vocals");
+    chart.vocals = flag(notes, "hasVocals") || number(c, "diff_vocals", -1) >= 0;
     chart.solos = flag(notes, "hasSoloSections");
     chart.openNotes = flag(notes, "hasOpenNotes");
     chart.tapNotes = flag(notes, "hasTapNotes");
