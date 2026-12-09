@@ -396,9 +396,11 @@ the **background video** and **lyrics** on or off.
 
 - **Lyrics (on by default):** for songs that chart them (`lyric` events in a
   `.chart`, or the PART VOCALS track of a `notes.mid`), the line being sung
-  shows over the far end of the highway and lights up a syllable at a time.
-  Between phrases the next one shows dimmed just before it starts. Single
-  player only.
+  shows over the far end of the highway and lights up a syllable at a time,
+  with the next line smaller and dimmer underneath, as Rock Band shows them.
+  A line that starts within 3 seconds of the one before moves up, dimmed, as
+  soon as that one ends; after a longer rest the next line shows dimmed 1.5
+  seconds before it starts. Long lines shrink to fit. Single player only.
 
 - **Background video (off by default):** when a song folder has a
   `video.webm`, it plays full screen behind the highway, dimmed so the notes

@@ -6334,31 +6334,29 @@ int main(int argc, char **argv) {
                 // Not in a duel: the tug of war and the rival's call-outs use that space.
                 if (settings.lyrics && !song->lyrics.empty() && !duelState) {
                     // The phrase being sung, lit up to the syllable, on a dark band
-                    // over the far end of the board; between phrases, the next one
-                    // shows dimmed a moment before it starts.
+                    // over the far end of the board, with the next one smaller and
+                    // dimmer underneath, as Rock Band shows them. Between phrases the
+                    // next one moves up, dimmed, until it starts (see lyricLines).
                     const double lt = time - settings.videoMs / 1000;
-                    const LyricPhrase *phrase = nullptr;
-                    bool upcoming = false;
-                    for (const auto &ph : song->lyrics) {
-                        if (ph.startTime - .05 <= lt && lt < ph.endTime) {
-                            phrase = &ph;
-                            break;
-                        }
-                        if (ph.startTime > lt) {
-                            if (ph.startTime - lt < 1.5)
-                                phrase = &ph, upcoming = true;
-                            break;
-                        }
-                    }
-                    if (phrase) {
-                        const std::string line = phrase->line();
-                        const size_t sung = upcoming ? 0 : phrase->sungBytes(lt);
-                        float size = 30;
+                    const LyricLines lines = lyricLines(song->lyrics, lt);
+                    if (lines.current) {
+                        // Long lines shrink to fit rather than run off the band.
                         const float widest = 720;
-                        if (const float w = measure(line, Face::Body, size); w > widest)
-                            size = std::max(16.0f, size * widest / w);
+                        auto fit = [&](const std::string &s, float size, float least) {
+                            if (const float w = measure(s, Face::Body, size); w > widest)
+                                size = std::max(least, size * widest / w);
+                            return size;
+                        };
+                        const std::string line = lines.current->line();
+                        const std::string after = lines.next ? lines.next->line() : std::string();
+                        const size_t sung = lines.upcoming ? 0 : lines.current->sungBytes(lt);
+                        const float size = fit(line, 30, 16);
+                        const float small = fit(after, std::min(21.0f, size * .8f), 12);
                         const float w = measure(line, Face::Body, size), x = 640 - w / 2;
-                        rect(x - 18, 136, w + 36, size + 16, {0, 0, 0, 150});
+                        const float nw = after.empty() ? 0 : measure(after, Face::Body, small);
+                        const float band = std::max(w, nw);
+                        const float tall = size + 16 + (after.empty() ? 0 : small + 8);
+                        rect(640 - band / 2 - 18, 136, band + 36, tall, {0, 0, 0, 150});
                         const std::string done = line.substr(0, sung), rest = line.substr(sung);
                         auto litStyle = body(size, ink::acid);
                         litStyle.glow = alpha(ink::acid, .5f);
@@ -6366,7 +6364,12 @@ int main(int argc, char **argv) {
                             text(x, 142, done, litStyle);
                         if (!rest.empty())
                             text(x + measure(done, Face::Body, size), 142, rest,
-                                 body(size, upcoming ? ink::faint : SDL_Color{232, 234, 240, 255}));
+                                 body(size, lines.upcoming ? ink::dim : SDL_Color{232, 234, 240, 255}));
+                        if (!after.empty()) {
+                            auto next = body(small, ink::dim);
+                            next.glow = {0, 0, 0, 200}; // keeps it clear of the rails it crosses
+                            text(640 - nw / 2, 142 + size + 6, after, next);
+                        }
                     }
                 }
                 {
@@ -6865,6 +6868,33 @@ int main(int argc, char **argv) {
                 }
                 if (o == "duel" && session && frames > 0)
                     session->meter = .7;
+                if (frames == 0 && o == "play" && (screen == Screen::Main || screen == Screen::Language)) {
+                    // Single player from a moment into a song, for HUD screenshots:
+                    // SWITCH_HERO_OPEN=play SWITCH_HERO_SONG=part of a title SWITCH_HERO_AT=seconds
+                    // SWITCH_HERO_PART=Guitar|Bass|Keys..., SWITCH_HERO_HOLD=1 (the song stays at that moment).
+                    const std::string want = std::getenv("SWITCH_HERO_SONG") ? std::getenv("SWITCH_HERO_SONG") : "";
+                    bool found = false;
+                    for (const auto &e : entries)
+                        if (e.error.empty() && e.name.find(want) != std::string::npos) {
+                            song = std::make_unique<Song>(loadSong(e.folder));
+                            found = true;
+                            break;
+                        }
+                    if (found) {
+                        const std::string part = std::getenv("SWITCH_HERO_PART") ? std::getenv("SWITCH_HERO_PART") : "Guitar";
+                        trackIndex = size_t(std::max(0, findTrack(*song, part, nearestDifficulty(*song, part, 3))));
+                        start();
+                        const double at = std::getenv("SWITCH_HERO_AT") ? std::atof(std::getenv("SWITCH_HERO_AT")) : 0;
+                        if (at > 0 && session) {
+                            audio.rewind(at + song->offset, 0);
+                            session->startAt(at);
+                            audio.pause(std::getenv("SWITCH_HERO_HOLD") != nullptr);
+                            restartClock();
+                        }
+                    }
+                }
+                if (o == "play" && session && frames > 0)
+                    session->meter = std::max(session->meter, .6);
                 if (frames == 0 && o == "menu")
                     screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
                 else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
