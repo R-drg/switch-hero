@@ -61,6 +61,57 @@ struct LyricPhrase {
 // A raw lyric event as charted ("Hel-", "lo#", "+"): the text to show, or
 // empty for one that shows nothing (a pitch slide). Sets joinNext.
 std::string cleanSyllable(const std::string &raw, bool &joinNext);
+// Sung parts, from a MIDI's PART VOCALS (the lead) and HARM1-3 (harmonies).
+// See vocals.hpp for how they are read and scored.
+struct VocalNote {
+    Tick tick = 0, endTick = 0;
+    double time = 0, end = 0;
+    float pitch = 60;     // MIDI note number: 60 is middle C
+    bool talkie = false;  // "#": spoken, scored by voice rather than pitch
+    bool lenient = false; // "^": a talkie scored more loosely still
+    bool slide = false;   // "+": the syllable before it, gliding to this pitch
+    bool hidden = false;  // "$": sung but left out of the lyrics
+    std::string lyric;    // as shown; empty for a slide
+    bool joinNext = false;
+    int phrase = -1;      // index into VocalPart::phrases
+    // A slide glides from the pitch before it over [glideStart, glideEnd]:
+    // across the gap when there is one, else over the start of the note.
+    double glideStart = 0, glideEnd = 0;
+    float glideFrom = 60;
+};
+// A scoring phrase: the meter fills over it and it is rated when it ends.
+struct VocalPhrase {
+    Tick start = 0, end = 0;
+    double time = 0, endTime = 0;
+    bool overdrive = false; // rated well, it earns overdrive
+};
+// Charted taps on the microphone (notes 96 and 97).
+struct Percussion {
+    Tick tick = 0;
+    double time = 0;
+    bool scored = true; // 97 is heard in the song but neither shown nor scored
+    int phrase = -1;
+};
+// Note 0: from here the vocal lane re-fits its pitch range to the notes
+// ahead, sliding over the marker's length.
+struct RangeShift {
+    Tick tick = 0, endTick = 0;
+    double time = 0, end = 0;
+};
+struct VocalPart {
+    std::vector<VocalNote> notes; // in order, never overlapping
+    std::vector<VocalPhrase> phrases;
+    std::vector<LyricPhrase> lines; // the words, one line on screen at a time
+    std::vector<Percussion> percussion;
+    std::vector<RangeShift> rangeShifts;
+    // As charted, in ticks: phrase markers (105/106), overdrive (116) and
+    // lyric shifts (1, where a long phrase's words go on to a new line).
+    std::vector<Phrase> markers, overdrive;
+    std::vector<Tick> lyricShifts;
+    bool empty() const { return notes.empty(); }
+};
+// Indexes into Song::vocals.
+enum VocalPartIndex { LeadVocals = 0, Harmony1 = 1, Harmony2 = 2, Harmony3 = 3, VocalParts = 4 };
 struct Song {
     fs::path folder, chart;
     std::string name, artist;
@@ -73,6 +124,8 @@ struct Song {
     std::vector<Track> tracks;
     std::vector<Section> sections; // sorted by time; empty when the chart names none
     std::vector<LyricPhrase> lyrics; // in order; empty when the chart has none
+    // PART VOCALS, then HARM1 to HARM3; a part the chart lacks is empty.
+    std::array<VocalPart, VocalParts> vocals;
     std::vector<fs::path> audio;
     // The background video, when the folder ships a video.webm, and how far
     // into it the song's audio starts: song.ini's video_start_time, in
