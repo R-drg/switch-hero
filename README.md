@@ -296,7 +296,9 @@ shows each part's charted difficulties as E/M/H/X badges. Beside them, the
 highlighted song's cover is tucked behind a burned CD, with its album, year
 and genre under the badges; Options -> Customize -> **Song list art** shows the
 cover on its own instead, larger, with the album, year, genre, length,
-charter and source beside it (see [Customization](#customization)). A song
+charter and source beside it, and the part, difficulty and practice section
+screens after it then show the cover and details the same way (see
+[Customization](#customization)). A song
 whose `song.ini` tags it as a cover (`tags = cover`: not the original
 recording) credits its artist "as made famous by" there, on the part and
 difficulty screen and on the song label while playing, as Clone Hero and YARG
@@ -432,7 +434,10 @@ art**.
   logos), and an id the game doesn't know is left out rather than shown raw.
   A song without cover art gets a sheet of ruled paper with its title and
   artist written on in marker. The details appear when the song's chart has
-  loaded, with its cover.
+  loaded, with its cover. The setting also covers the screens after the song
+  list: in Cover mode the part, difficulty and practice section screens show
+  the cover on its own with the same rows beside it, and in CD mode they keep
+  the cover behind the CD.
 
 - **Highways (13):** Grip tape, Rosewood, Synthwave, Pastel dream, Hellfire,
   Diamond plate, Carbon fiber, Thunderstorm, Toxic waste, Zebra,

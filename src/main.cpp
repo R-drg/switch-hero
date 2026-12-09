@@ -1233,6 +1233,20 @@ void bestLine(float x, float y, const Record &r, SDL_Color ink, float size = 15)
     if (r.fullCombo)
         text(x + 88 + measure(label, Face::Body, size) + 12, y - 2, "FC", marker(size + 3, ::fret::look::ink::acid, -4));
 }
+// A song's details as labelled rows (album, year and so on), from (x, y) down.
+void detailTable(float x, float y, float width, const SongDetails &details) {
+    const auto rows = detailRows(details);
+    float labelWidth = 0;
+    for (const auto &row : rows)
+        labelWidth = std::max(labelWidth, measure(tr(row.first), Face::Body, 13));
+    for (const auto &row : rows) {
+        text(x, y + 3, tr(row.first), body(13, ink::dim));
+        auto value = body(16, {206, 208, 218, 255});
+        value.maxWidth = width - labelWidth - 12;
+        text(x + labelWidth + 12, y, row.second, value);
+        y += 25;
+    }
+}
 // Controller hints along the bottom edge, spaced by their widths.
 void hints(const std::vector<std::pair<std::string, std::string>> &items, float x = 58, float y = 676) {
     for (const auto &[glyph, label] : items) {
@@ -2080,6 +2094,26 @@ int main(int argc, char **argv) {
         // The highlighted song's album, year and so on, worked out once per song.
         SongDetails details;
         fs::path detailsFor;
+        auto refreshDetails = [&]() {
+            if (song && detailsFor != song->folder)
+                details = songDetails(*song), detailsFor = song->folder;
+        };
+        // The cover beside the part, difficulty and section lists: tucked behind
+        // the CD, or with Song list art on Cover, on its own with the details beside it.
+        auto songArt = [&](double ui) {
+            if (settings.listArt == 1 && song) {
+                refreshDetails();
+                const float tilt = -3 + hash01(uint32_t(selected) * 977) * 3;
+                if (albumArt)
+                    photo(albumArt, 192, 350, 256, tilt);
+                else
+                    sleeve(192, 350, 256, tilt, plainTitle(song->name), song->artist);
+                detailTable(352, 350 - 12.5f * float(detailRows(details).size()), 236, details);
+            } else {
+                photo(albumArt, 250, 380, 250, -7 + hash01(uint32_t(selected) * 977) * 5);
+                burnedCd(372, 350, 142, ui);
+            }
+        };
         // Covers that are done with. Destroying a texture that this frame's
         // queued draws still use makes the renderer stop and flush, which cost a
         // whole frame per cursor step; they go after the frame is presented.
@@ -4632,8 +4666,7 @@ int main(int argc, char **argv) {
                          plainTitle(song->name) + "  /  " + tr(track.instrument) + " " + tr(difficultyName(track.difficulty)),
                          sub);
                 }
-                photo(albumArt, 250, 380, 250, -7 + hash01(uint32_t(selected) * 977) * 5);
-                burnedCd(372, 350, 142, ui);
+                songArt(ui);
                 plate(600, 150, 620, 480);
                 text(630, 170, tr(practiceStep == 0 ? "Pick where the loop starts." : "Pick where the loop ends."),
                      body(18, ink::dim));
@@ -4688,8 +4721,7 @@ int main(int argc, char **argv) {
                     text(72, 104, plainTitle(song->name) + (askingPart || parts.size() < 2 ? "" : "  /  " + tr(selectedPart())),
                          sub);
                 }
-                photo(albumArt, 250, 380, 250, -7 + hash01(uint32_t(selected) * 977) * 5);
-                burnedCd(372, 350, 142, ui);
+                songArt(ui);
                 {
                     auto name = marker(28, {226, 228, 236, 255}, -2);
                     name.align = Align::Center, name.maxWidth = 460;
@@ -5164,8 +5196,7 @@ int main(int argc, char **argv) {
                         pos.align = Align::Right;
                         text(692, 636, std::to_string(selected + 1) + " / " + std::to_string(entries.size()), pos);
                     }
-                    if (song && detailsFor != song->folder)
-                        details = songDetails(*song), detailsFor = song->folder;
+                    refreshDetails();
                     const float artTilt = hash01(uint32_t(selected) * 977);
                     if (settings.listArt == 1) {
                         // The cover on its own, larger, with the track details
@@ -5191,18 +5222,7 @@ int main(int argc, char **argv) {
                         if (song) {
                             rect(tx, ay + 32, tw - 30, 1, {0, 0, 0, 150});
                             rect(tx, ay + 33, tw - 30, 1, {176, 180, 192, 42});
-                            const auto rows = detailRows(details);
-                            float labelWidth = 0;
-                            for (const auto &row : rows)
-                                labelWidth = std::max(labelWidth, measure(tr(row.first), Face::Body, 13));
-                            float ry = ay + 44;
-                            for (const auto &row : rows) {
-                                text(tx, ry + 3, tr(row.first), body(13, ink::dim));
-                                auto value = body(16, {206, 208, 218, 255});
-                                value.maxWidth = tw - labelWidth - 12;
-                                text(tx + labelWidth + 12, ry, row.second, value);
-                                ry += 25;
-                            }
+                            detailTable(tx, ay + 44, tw, details);
                         }
                     } else {
                         // Cover art tucked behind the disc, like a sleeve in the case.
@@ -6832,8 +6852,9 @@ int main(int argc, char **argv) {
 #ifndef __SWITCH__
             // Desktop screenshots of the career screens for development:
             // SWITCH_HERO_OPEN=career|shop|setup [--screenshot FILE.bmp]
-            // SWITCH_HERO_OPEN=library|play [SWITCH_HERO_SONG=part of a title] for the song list,
-            // or that song playing on Guitar; SWITCH_HERO_OPEN=customize for Options > Customize.
+            // SWITCH_HERO_OPEN=library|part|difficulty|sections|play [SWITCH_HERO_SONG=part of a title]
+            // for the song list, that song's part, difficulty or practice sections screen, or the
+            // song playing on Guitar; SWITCH_HERO_OPEN=customize for Options > Customize.
             if (const char *open = std::getenv("SWITCH_HERO_OPEN"); open && !smoke) {
                 static int frames = 0;
                 const std::string o = open;
@@ -6958,7 +6979,7 @@ int main(int argc, char **argv) {
                     screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
                 else if (frames == 0 && o == "customize")
                     screen = Screen::Settings, optionsPage = CustomizePage, settingRow = 99; // the last row
-                else if (frames == 0 && (o == "library" || o == "play")) {
+                else if (frames == 0 && (o == "library" || o == "play" || o == "part" || o == "difficulty" || o == "sections")) {
                     // The song list on the first song with SWITCH_HERO_SONG in its title.
                     screen = Screen::Library;
                     if (const char *want = std::getenv("SWITCH_HERO_SONG"))
@@ -6968,6 +6989,18 @@ int main(int argc, char **argv) {
                                 selectEntry();
                                 break;
                             }
+                    if (o == "part" || o == "difficulty") {
+                        loadSelected();
+                        openSelect(o == "part");
+                    }
+                    if (o == "sections") {
+                        loadSelected();
+                        if (song) {
+                            practiceMode = true;
+                            trackIndex = size_t(std::max(0, findTrack(*song, "Guitar", nearestDifficulty(*song, "Guitar", 3))));
+                            openSections();
+                        }
+                    }
                     if (o == "play") {
                         loadSelected();
                         if (song) {
