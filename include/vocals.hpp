@@ -87,7 +87,8 @@ struct VocalSession {
     bool powerActive = false, noFail = false, failed = false;
     int streak = 0, bestStreak = 0; // phrases in a row rated Good or better
     std::array<int, VocalRatings> ratings{};
-    // Seconds sung on pitch, out of the pitched notes' length: "% on pitch".
+    // Seconds sung on pitch, out of the pitched notes' length, over the
+    // phrases rated so far: "% on pitch".
     double onPitch = 0, pitched = 0;
     int percussionHit = 0, percussionTotal = 0;
     // Voice below this is not a voice: talkies and the meter ignore it (dBFS,
@@ -101,14 +102,16 @@ struct VocalSession {
     static constexpr double ratingWeight[VocalRatings] = {0, .2, .4, .6, .8, 1};
     static constexpr double ratingMeter[VocalRatings] = {-.10, -.05, 0, .03, .06, .08};
     static constexpr double ratingFill[VocalRatings] = {0, .2, .4, .6, .8, 1};
-    static constexpr double pointsPerSyllable = 50, percussionWindow = .12, percussionCredit = .25;
+    static constexpr double pointsPerSyllable = 50, percussionWindow = .15, percussionCredit = .25;
     static constexpr double reach = .06; // a note also takes frames this far before and after it
     // A phrase is rated once a frame from after it arrives, or failing that
     // this long after it ends.
     static constexpr double rateDelay = .5;
 
     struct PhraseState {
+        double until = 0; // when its last note ends: it is rated after that
         double credit = 0, needed = 0;
+        double onPitch = 0, pitched = 0; // seconds, pitched notes only
         int size = 0;    // syllables and percussion: what the phrase is worth
         int rating = -1; // a VocalRating once rated; -1 before, -2 when skipped (practice)
         double ratedAt = -1e9;
@@ -137,8 +140,8 @@ struct VocalSession {
     bool betweenPhrases(double time) const;
     // How full a phrase's meter is: 1 is full, and it can run over.
     double fill(size_t phrase) const;
-    // The share of the song's phrases filled, weighted by length: what the
-    // stars are worth.
+    // The share of the phrases rated so far that was filled, weighted by
+    // length: what the stars are worth.
     double accuracy() const;
     bool inRed() const { return meter < meterRed; }
     static constexpr double meterRed = .28; // the same red as a guitar Session's
