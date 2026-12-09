@@ -430,8 +430,9 @@ art**.
   digits of `year`, the length is `song_length` (or where the chart ends), and
   an older `frets` key stands in for `charter`. The source is the game or pack
   that `song.ini`'s `icon` names, as Clone Hero and YARG use it: `icon = rb3dlc`
-  shows **Rock Band 3 DLC**. Only the name is shown (the game ships no source
-  logos), and an id the game doesn't know is left out rather than shown raw.
+  shows **Rock Band 3 DLC**, and `icon = custom` marks a community custom as
+  **Custom**. Only the name is shown (the game ships no source logos), and an
+  id the game doesn't know is left out rather than shown raw.
   A song without cover art gets a sheet of ruled paper with its title and
   artist written on in marker. The details appear when the song's chart has
   loaded, with its cover. The setting also covers the screens after the song

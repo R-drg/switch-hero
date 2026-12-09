@@ -169,7 +169,8 @@ int main(int argc, char **argv) {
             check(detailLine(d) == "2001", "a year on its own");
             // song.ini's icon names the song's source.
             check(sourceName("rb3dlc") == "Rock Band 3 DLC" && sourceName("RB3DLC") == "Rock Band 3 DLC" &&
-                      sourceName("GhWt") == "Guitar Hero: World Tour" && sourceName("my-own-icon").empty() &&
+                      sourceName("GhWt") == "Guitar Hero: World Tour" && sourceName("custom") == "Custom" &&
+                      sourceName("my-own-icon").empty() &&
                       sourceName("").empty(),
                   "source names, any case; unknown ids have none");
             s.metadata = {{"icon", "RB1DLC"}};
