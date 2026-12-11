@@ -424,6 +424,27 @@ int main(int argc, char **argv) {
             check(shout.deployedAt > 10.15 && shout.deployedAt < 10.3, "a shout between phrases deploys overdrive");
         }
         {
+            // The CLAP! cue and the deploy agree, moment by moment: a clap
+            // deploys exactly when canDeploy() says it would.
+            VocalSession s(song, lead, 3);
+            s.noFail = true, s.power = .5;
+            int cued = 0, agreed = 0, steps = 0;
+            for (double t = 0; t < length; t += .01, ++steps) {
+                s.sing({t, -1, -99, .01f});
+                VocalSession probe = s;
+                const bool cue = probe.canDeploy(t);
+                probe.sing({t, -1, -60, .01f, true, -20});
+                cued += cue, agreed += probe.powerActive == cue;
+            }
+            check(agreed == steps && cued > 50, "a clap deploys exactly when the cue shows");
+            check(s.canDeploy(10.25) && !s.canDeploy(1) && !s.canDeploy(10.6), "the cue shows between phrases only");
+            check(!s.canDeploy(7.7), "nor just before a percussion section");
+            s.power = .25;
+            check(!s.canDeploy(10.25), "nor without half a bar");
+            s.power = 1, s.activate();
+            check(!s.canDeploy(10.25), "nor while it burns");
+        }
+        {
             // The microphone to open: a USB input whenever one is listed on
             // automatic, only one when asked for, and never the headset in its place.
             const std::vector<std::string> none = {"BuiltInHeadset"}, usb = {"BuiltInHeadset", "Uac_3"};

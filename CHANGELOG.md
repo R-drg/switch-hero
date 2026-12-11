@@ -28,7 +28,9 @@
   headset), and Auto-level on the mic check, which sets it from three
   seconds of quiet and three of singing.
 - Star power on the mic: a clap counts by its full loudness, so claps on a
-  quiet microphone deploy it reliably.
+  quiet microphone deploy it reliably, and while one would, the vocal lane
+  shows CLAP! and the star power gauge lights up (the singer's corner too, in
+  multiplayer).
 - A chart with only vocals now loads, and the download screen lists vocals as
   a part to sing.
 

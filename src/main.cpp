@@ -65,6 +65,18 @@ float fitSize(const std::string &s, const Style &style, float width) {
     const float w = measure(s, style.face, style.size, style.tracking) + style.outlineWidth * 2;
     return w > width ? style.size * width / w : style.size;
 }
+// A star power gauge's cue that a clap would deploy it: a pulsing glow, and a
+// lit frame where there is room for one, around the gauge at (x, y, w, h) as
+// ledMeter() draws it.
+void clapCue(float x, float y, float w, float h, double ui, bool frame) {
+    const float pulse = .5f + .5f * std::sin(float(ui) * 9);
+    glow(x + w / 2, y + h / 2, w * 1.5f, h * 4 + 30, alpha(ink::power, .45f + .3f * pulse));
+    if (!frame)
+        return;
+    const SDL_Color c = alpha(mix(ink::power, ink::white, .35f), .6f + .4f * pulse);
+    rect(x - 9, y - 9, w + 18, 2, c), rect(x - 9, y + h + 7, w + 18, 2, c);
+    rect(x - 9, y - 9, 2, h + 18, c), rect(x + w + 7, y - 9, 2, h + 18, c);
+}
 Style body(float size, SDL_Color c = ink::white) {
     Style s;
     s.face = Face::Body, s.size = size, s.top = s.bottom = c;
@@ -6752,7 +6764,12 @@ int main(int argc, char **argv) {
                     }
                     sticker(132, 30, 18, 9, sg.powerActive ? ink::power : ink::blood, "x" + std::to_string(sg.multiplier()));
                     text(12, 96, tr("{} streak", sg.streak), marker(18, sg.streak ? ink::acid : ink::dim, -3));
-                    text(12, 120, tr("{}% on pitch", sg.pitched > 0 ? int(sg.onPitch * 100 / sg.pitched) : 0), body(13, ink::faint));
+                    // While a clap would deploy overdrive, the gauge lights up and says so.
+                    if (sg.canDeploy(time - settings.videoMs / 1000)) {
+                        clapCue(12, 144, 100, 9, ui, false);
+                        text(12, 114, tr("CLAP!"), marker(22, ink::power, -3));
+                    } else
+                        text(12, 120, tr("{}% on pitch", sg.pitched > 0 ? int(sg.onPitch * 100 / sg.pitched) : 0), body(13, ink::faint));
                     ledMeter(12, 144, 100, 9, 8, float(sg.power), sg.powerActive, ui);
                     rockMeter(132, 62, 12, 94, float(sg.meter), ui, sg.inRed());
                     text(12, 160, timeText(audio.position()) + " / " + timeText(audio.duration()), body(13, ink::faint));
@@ -7030,11 +7047,20 @@ int main(int argc, char **argv) {
                     glow(1090, 450, 200, 200, alpha(vocal->powerActive ? ink::power : ink::blood, .45f));
                 sticker(1090, 450, 50, 9, vocal->powerActive ? ink::power : ink::blood, "x" + std::to_string(vocal->multiplier()));
                 text(990, 526, "STAR POWER", stencil(17, ink::dim, ink::faint));
+                // Overdrive to deploy: the gauge lights up while a clap would do it
+                // (as the lane says), and otherwise waits for the next gap.
+                const bool clap = vocal->canDeploy(drawn);
+                if (clap)
+                    clapCue(990, 552, 200, 18, ui, true);
                 ledMeter(990, 552, 200, 18, 12, float(vocal->power), vocal->powerActive, ui);
                 if (vocal->powerActive)
                     text(990, 580, tr("BURNING"), marker(22, ink::power, -2));
-                else if (vocal->power >= .5 && std::fmod(ui, 1.0) < .6)
-                    text(990, 580, tr("clap between phrases!"), marker(22, ink::acid, -3));
+                else if (clap)
+                    text(990, 578, tr("CLAP!"), marker(26, ink::power, -2));
+                else if (vocal->power >= .5) {
+                    const std::string wait = tr("clap between phrases");
+                    text(990, 580, wait, marker(fitSize(wait, marker(22), 200), ink::dim, -3));
+                }
                 if (practiceMode) {
                     plate(972, 622, 258, 90);
                     text(992, 634, tr("PRACTICE"), stencil(18, ink::dim, ink::faint));

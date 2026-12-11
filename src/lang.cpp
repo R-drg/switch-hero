@@ -666,7 +666,7 @@ const std::tuple<const char *, const char *, const char *> translationTable[] = 
     {"{}% on pitch", "{}% afinado", "{}% afinado"},
     {"on pitch", "afinado", "afinado"},
     {"{}% sung", "{}% cantado", "{}% cantado"},
-    {"clap between phrases!", "bata palmas entre as frases!", "¡aplaude entre frases!"},
+    {"clap between phrases", "bata palmas entre as frases", "aplaude entre frases"},
     {"Plus pause    sing into the mic    clap between phrases for star power", "Mais pausa    cante no microfone    bata palmas entre as frases para o star power", "Más pausa    canta al micrófono    aplaude entre frases para el star power"},
     {"awesome / strong / good", "incrível / forte / bom", "increíble / fuerte / bien"},
     {"ok / messy / awful", "ok / bagunçado / péssimo", "ok / desordenado / fatal"},
