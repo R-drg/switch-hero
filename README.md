@@ -313,21 +313,55 @@ meter fills on the lane's left edge, and each phrase is rated as it ends.
   adds the phrases by rating, the time on pitch, the best phrase streak and the
   percussion hit. A "full combo" is no phrase under Good.
 
-**The microphone.** On a Switch, the game listens to the console's audio
-input: a headset with a mic on the headphone jack. USB microphones are not
-supported yet. On desktop it uses the system's default recording device, or
-the one picked in **Options -> Vocals -> Microphone**. **Options -> Vocals**
-also has:
+**Microphones.** On a Switch the game listens through the console's own audio
+input service, which takes both a USB microphone and a headset with a mic on
+the headphone jack. **Options -> Vocals -> Microphone** picks which:
+
+- **Auto** (the default): a USB microphone when one is plugged in, otherwise
+  the headset jack. If a USB microphone is found but will not open, the
+  headset jack is used and the mic check says so.
+- **USB mic**: only a USB microphone. Without one (or if it will not open) a
+  song with vocals does not start, and the error says why, rather than
+  quietly listening to the headset jack.
+- **Headset jack**: only the headset, even with a USB microphone plugged in.
+
+USB microphones are opened through the console's audio input service like any
+input; their sample buffers are queued with AppendUacInBuffer, each with the
+transfer memory that holds it. The console offers them as 48 kHz 16-bit audio,
+which is what the game accepts. One wireless USB microphone was tested; others
+the console lists the same way should work too. On desktop the game uses the
+system's default recording device, or the one picked under Microphone. The mic
+check and the calibration name the input in use.
+
+USB microphones can be much quieter than a headset (the tested one by about
+25 dB), so each kind of input has a **boost** of its own: a gain of 0 to
++36 dB, in 3 dB steps, applied to the sound before anything listens to it, so
+the voice gate, the level meter and claps all hear the louder signal.
+**Auto-level** on the mic check sets it: stay quiet for three seconds while it
+listens to the room, then sing a long note for three. It aims for singing at
+about -32 dBFS (where a voice sings on a console's headset jack) while keeping
+the room's louder moments at least 6 dB under the voice gate, and says when
+the room is nearly as loud as the singing (less than 12 dB apart), when it is
+still quiet at the most boost the room allows, or when it heard no singing at
+all (the boost is then left alone). The boost can be set by hand afterwards,
+on the mic check or in Options. Run it once for each microphone.
+
+**Options -> Vocals** also has:
 
 - **Mic check:** a live level meter against the voice gate, the note it hears
-  (name and Hz), the last few seconds of pitch, and a clap indicator. Try it
-  before singing; **Y** opens it from the difficulty screen too.
+  (name and Hz), the last few seconds of pitch, a clap indicator and
+  Auto-level. Left/right change the boost, up/down the sensitivity, and Y
+  runs Auto-level. Try it before singing; **Y** opens it from the difficulty
+  screen too.
+- **Boost** (USB mic boost and Headset boost on a Switch, Mic boost on
+  desktop): see above.
 - **Calibrate mic:** calibrate audio first, then clap or tap the mic on every
   click; the median delay becomes the **Mic delay**, which can also be set by
   hand in 5 ms steps.
-- **Mic sensitivity:** how quiet a voice still counts. The voice gate sits at
-  -55 dBFS on Normal (a console headset input measured about -67 dBFS of
-  noise and -47 to -30 dBFS for singing), -48 on Low and -62 on High.
+- **Mic sensitivity:** how quiet a voice still counts, after the boost. The
+  voice gate sits at -55 dBFS on Normal (a console headset input measured
+  about -67 dBFS of noise and -47 to -30 dBFS for singing), -48 on Low and -62
+  on High.
 - **Original vocals:** Full (the default: you sing over the original singer,
   as in Rock Band), Quiet or Off. It turns down the song's separate vocals
   stem (`vocals.ogg` and the like) while someone sings. Songs whose voice is
@@ -340,7 +374,8 @@ costs about 3.5 ms per second of audio on a desktop Intel i7-8665U; it has not
 been timed on a console yet. Vocals come from MIDI charts (`notes.mid`) only:
 a `.chart`'s lyric events show as lyrics on guitar but have no pitches to
 sing. For testing on desktop, `SWITCH_HERO_MIC_WAV=file.wav` feeds a recording
-through the same pipeline in real time instead of a microphone.
+through the same pipeline in real time instead of a microphone, and
+`SWITCH_HERO_MIC_WAV_GAIN=-25` plays it 25 dB quieter, like a quiet microphone.
 
 ## Controls
 

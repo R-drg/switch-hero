@@ -20,9 +20,15 @@
   calibration by clapping along to clicks, mic delay, mic sensitivity, the
   microphone to use, and Original vocals, which turns a song's separate vocals
   stem down while you sing (songs with the voice mixed in are unaffected).
-- On a Switch the console's audio input is used (a headset on the headphone
-  jack); USB microphones are not supported yet. A chart with only vocals now
-  loads, and the download screen lists vocals as a part to sing.
+- USB microphones on the Switch, through the console's audio input service,
+  as well as a headset on the headphone jack: Options > Vocals > Microphone
+  is Auto (USB when one is plugged in), USB mic or Headset jack, and the mic
+  check names the input in use. Tested with one wireless USB microphone.
+- A boost for quiet microphones (0 to +36 dB, kept apart for USB and the
+  headset), and Auto-level on the mic check, which sets it from three
+  seconds of quiet and three of singing.
+- A chart with only vocals now loads, and the download screen lists vocals as
+  a part to sing.
 
 ### Layout
 - Lists that outgrow their plates now scroll instead of running into the text
