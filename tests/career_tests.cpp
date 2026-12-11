@@ -1,8 +1,12 @@
 // Career mode rules: setlists, unlocks, cash and the save file.
 #include "career.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <string>
 
 using namespace fret;
@@ -16,6 +20,52 @@ void check(bool ok, const char *what) {
         ++failures;
     }
 }
+// A song for the setlist tests: a .chart of 120 guitar notes `gap` ticks
+// apart (closer is heavier) on the difficulties in `diffs` (bit d for
+// difficulty d), a song.ini with diff_guitar unless `rating` is unrated, and
+// an empty audio file, which is all loadSong looks for.
+void makeSong(const fs::path &folder, const std::string &name, int rating, int gap, unsigned diffs = 15) {
+    fs::create_directories(folder);
+    std::ofstream ini(folder / "song.ini");
+    ini << "[song]\nname = " << name << "\nartist = Band\n";
+    if (rating != unrated)
+        ini << "diff_guitar = " << rating << "\n";
+    std::ofstream(folder / "song.ogg").flush();
+    std::ofstream chart(folder / "notes.chart");
+    chart << "[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = B 120000\n}\n";
+    static const char *const sections[] = {"EasySingle", "MediumSingle", "HardSingle", "ExpertSingle"};
+    for (int d = 0; d < 4; ++d) {
+        if (!((diffs >> d) & 1))
+            continue;
+        chart << "[" << sections[d] << "]\n{\n";
+        for (int n = 0; n < 120; ++n)
+            chart << "  " << n * gap << " = N " << n % 5 << " 0\n";
+        chart << "}\n";
+    }
+}
+std::string padded(int i) {
+    std::string s = std::to_string(i);
+    return std::string(3 - std::min<size_t>(3, s.size()), '0') + s;
+}
+std::set<std::string> folders(const std::vector<Tier> &tiers) {
+    std::set<std::string> out;
+    for (const auto &t : tiers)
+        for (const auto &g : t.songs)
+            out.insert(g.folder);
+    return out;
+}
+// Easiest venue first, every song of a venue no heavier than the next
+// venue's, and the heaviest of each closing it as its encore.
+bool ladder(const std::vector<Tier> &tiers) {
+    for (size_t t = 0; t < tiers.size(); ++t) {
+        const auto &s = tiers[t].songs;
+        if (s.empty() || !std::is_sorted(s.begin(), s.end(), [](const Gig &a, const Gig &b) { return a.rating < b.rating; }))
+            return false;
+        if (t + 1 < tiers.size() && (tiers[t + 1].songs.empty() || s.back().rating > tiers[t + 1].songs.front().rating))
+            return false;
+    }
+    return true;
+}
 } // namespace
 
 int main() {
@@ -23,7 +73,7 @@ int main() {
     fs::remove_all(root);
     fs::create_directories(root);
     // Forty songs rated 0..6 in a scrambled order, plus two without a rating.
-    std::vector<std::pair<fs::path, std::pair<std::string, std::string>>> pool;
+    std::vector<SetlistSong> pool;
     for (int i = 0; i < 42; ++i) {
         const fs::path folder = root / ("song" + std::to_string(i));
         fs::create_directories(folder);
@@ -31,7 +81,7 @@ int main() {
         ini << "[song]\nname = Song " << i << "\n";
         if (i < 40)
             ini << "diff_guitar = " << (i * 7) % 7 << "\n"; // spread over 0..6 below
-        pool.push_back({folder, {"Song " + std::to_string(i), "Band"}});
+        pool.push_back({folder, "Song " + std::to_string(i), "Band"});
     }
     for (int i = 0; i < 40; ++i) {
         std::ofstream ini(root / ("song" + std::to_string(i)) / "song.ini");
@@ -118,12 +168,12 @@ int main() {
 
     // Harder careers go past the stadium: one more venue, and its boss, per step.
     {
-        std::vector<std::pair<fs::path, std::pair<std::string, std::string>>> big;
+        std::vector<SetlistSong> big;
         for (int i = 0; i < 60; ++i) {
             const fs::path folder = root / ("big" + std::to_string(i));
             fs::create_directories(folder);
             std::ofstream(folder / "song.ini") << "[song]\nname = Big " << i << "\ndiff_guitar = " << i % 7 << "\n";
-            big.push_back({folder, {"Big " + std::to_string(i), "Band"}});
+            big.push_back({folder, "Big " + std::to_string(i), "Band"});
         }
         const int wantTiers[4] = {8, 9, 10, 11};
         for (int d = 0; d < 4; ++d) {
@@ -175,6 +225,169 @@ int main() {
               "save keeps the Inferno");
         check(bandAverage({5, 3}) == 4 && bandAverage({5, 4, 4, 2}) == 3 && bandAverage({}) == 0,
               "band stars are everyone's average, rounded down");
+    }
+
+    // Setlists from a big library read only some charts: the songs are ordered
+    // by song.ini's rating and spread over, and weights.cache keeps what was read.
+    {
+        const fs::path lib = root / "library";
+        std::vector<SetlistSong> songs;
+        size_t perRating[7] = {};
+        // Ratings alternate by name, low and high, so only an order by rating
+        // spreads the charts read evenly over them.
+        auto tierOf = [](int i) { return i % 2 ? 6 - (i / 2) % 3 : (i / 2) % 3; };
+        for (int i = 0; i < 300; ++i) {
+            const int r = tierOf(i), level = r * 3 + (i * 7) % 4; // heavier with the rating, give or take
+            makeSong(lib / ("a" + padded(i)), "Song " + padded(i), r, 420 - 12 * level);
+            songs.push_back({lib / ("a" + padded(i)), "Song " + padded(i), "Band"});
+            ++perRating[r];
+        }
+        // Songs whose song.ini says they have no guitar part (their charts are
+        // the heaviest of all, so they would show if they were read).
+        for (int i = 0; i < 10; ++i) {
+            makeSong(lib / ("n" + padded(i)), "No Guitar " + padded(i), noGuitar, 60);
+            songs.push_back({lib / ("n" + padded(i)), "No Guitar " + padded(i), "Band"});
+        }
+        auto ratingOfName = [&](const fs::path &folder) { return tierOf(std::stoi(folder.filename().string().substr(1))); };
+        WeightCache cache;
+        std::vector<std::pair<size_t, size_t>> calls;
+        auto record = [&](size_t read, size_t total) { calls.push_back({read, total}); };
+        const auto tiers = buildSetlists(songs, 3, &cache, record);
+        check(cache.size() == 165, "only three charts per place of the longest career are read");
+        check(!calls.empty() && calls.back() == std::pair<size_t, size_t>(165, 165), "the count reaches every chart to read");
+        bool counted = true;
+        for (size_t c = 0; c < calls.size(); ++c)
+            counted = counted && calls[c].first <= calls[c].second && (c == 0 || calls[c].first >= calls[c - 1].first);
+        check(counted, "the count only goes up, and never past the total");
+        size_t sampled[7] = {};
+        bool noGuitarRead = false;
+        for (const auto &entry : cache) {
+            const fs::path folder = entry.first;
+            noGuitarRead = noGuitarRead || folder.filename().string()[0] == 'n';
+            if (folder.filename().string()[0] == 'a')
+                ++sampled[ratingOfName(folder)];
+        }
+        check(!noGuitarRead, "songs without a guitar part are never read");
+        bool even = true;
+        for (int r = 0; r < 7; ++r)
+            even = even && std::abs(double(sampled[r]) - double(perRating[r]) * 165 / 300) <= 1;
+        check(even, "the charts read are spread evenly over the song.ini ratings");
+        check(tiers.size() == 11 && tiers.front().venue == 0 && tiers.back().venue == extraVenues[2],
+              "a big library still fills every venue of an Expert career");
+        bool five = true;
+        for (const auto &t : tiers)
+            five = five && t.songs.size() == 5;
+        check(five, "five songs a venue");
+        check(ladder(tiers), "venues run from the lightest charts to the heaviest, each closed by its heaviest");
+        bool weighed = true;
+        for (const auto &f : folders(tiers))
+            weighed = weighed && f[0] == 'a' && cache.count((lib / f).string());
+        check(weighed, "every song dealt was weighed on its chart");
+
+        // The cache: nothing to read again, at this difficulty or any other.
+        calls.clear();
+        check(folders(buildSetlists(songs, 3, &cache, record)) == folders(tiers) && calls.back().second == 0,
+              "with the cache nothing is read and the setlists are the same");
+        calls.clear();
+        buildSetlists(songs, 0, &cache, record);
+        check(calls.back().second == 0, "one read serves a career at any difficulty");
+        const fs::path file = root / "weights.cache";
+        saveWeightCache(file, cache);
+        const auto loaded = loadWeightCache(file);
+        check(loaded == cache, "weights.cache keeps every weight exactly");
+        auto fromFile = loaded;
+        check(folders(buildSetlists(songs, 3, &fromFile)) == folders(tiers), "weights read back deal the same setlists");
+
+        // A chart that changes is read again: new size, new time, new files.
+        const fs::path changed = cache.begin()->first;
+        std::ofstream(changed / "notes.chart", std::ios::app) << "// edited\n";
+        calls.clear();
+        buildSetlists(songs, 3, &cache, record);
+        check(calls.back() == std::pair<size_t, size_t>(1, 1), "a chart that grew is read again");
+        fs::last_write_time(changed / "notes.chart", fs::last_write_time(changed / "notes.chart") - std::chrono::hours(1));
+        calls.clear();
+        buildSetlists(songs, 3, &cache, record);
+        check(calls.back() == std::pair<size_t, size_t>(1, 1), "a chart saved again is read again");
+        std::ofstream(changed / "album.png").flush();
+        calls.clear();
+        buildSetlists(songs, 3, &cache, record);
+        check(calls.back() == std::pair<size_t, size_t>(1, 1), "a folder with new files is read again");
+        // Only songs still in the library are kept.
+        auto fewer = songs;
+        fewer.erase(std::remove_if(fewer.begin(), fewer.end(), [&](const SetlistSong &s) { return s.folder == changed; }),
+                    fewer.end());
+        buildSetlists(fewer, 3, &cache);
+        bool kept = true;
+        for (const auto &entry : cache)
+            kept = kept && std::any_of(fewer.begin(), fewer.end(), [&](const SetlistSong &s) { return s.folder.string() == entry.first; });
+        check(kept && !cache.count(changed.string()), "songs gone from the library leave the cache");
+
+        std::ofstream(root / "bad.cache") << "switch-hero weights 1\nnot a cache line\n";
+        std::ofstream(root / "old.cache") << "switch-hero weights 0\n";
+        check(loadWeightCache(root / "bad.cache").empty() && loadWeightCache(root / "old.cache").empty() &&
+                  loadWeightCache(root / "none.cache").empty(),
+              "a damaged, old or missing cache is ignored");
+
+        // Ratings the caller already knows are used as they are.
+        auto known = songs;
+        for (auto &s : known)
+            s.rating = s.folder.filename().string()[0] == 'n' ? noGuitar : ratingOfName(s.folder);
+        check(folders(buildSetlists(known, 3)) == folders(tiers), "known ratings deal what song.ini does");
+        for (auto &s : known)
+            s.rating = noGuitar;
+        size_t read = 0;
+        check(buildSetlists(known, 3, nullptr, [&](size_t r, size_t) { read = r; }).empty() && read == 0,
+              "songs known to have no guitar part are never read");
+        // Without ratings to order the library by, every chart is read.
+        for (auto &s : known)
+            s.rating = s.folder.filename().string()[0] == 'n' ? noGuitar : unrated;
+        check(ladder(buildSetlists(known, 3, nullptr, [&](size_t r, size_t) { read = r; })) && read == 300,
+              "an unrated library has every chart read");
+    }
+    // When the spread finds too few songs to fill the venues at the career's
+    // difficulty, the rest are read and only songs charted at it are dealt.
+    {
+        const fs::path lib = root / "expert-only";
+        std::vector<SetlistSong> songs;
+        std::set<std::string> easy;
+        for (int i = 0; i < 240; ++i) {
+            const std::string name = "b" + padded(i);
+            makeSong(lib / name, "Song " + padded(i), (i * 3) % 7, 420 - 36 * ((i * 3) % 7), i % 8 ? 8u : 9u);
+            songs.push_back({lib / name, "Song " + padded(i), "Band"});
+            if (i % 8 == 0)
+                easy.insert(name);
+        }
+        size_t read = 0, total = 0;
+        const auto tiers = buildSetlists(songs, 0, nullptr, [&](size_t r, size_t n) { read = r, total = n; });
+        check(read == 240 && total == 240, "too few songs at the career's difficulty: every chart is read");
+        const auto dealt = folders(tiers);
+        check(tiers.size() == 6 && std::includes(easy.begin(), easy.end(), dealt.begin(), dealt.end()),
+              "only songs charted at the career's difficulty are dealt");
+    }
+    // A small library has every chart read and is dealt as before; a chart
+    // that cannot be read is remembered too.
+    {
+        const fs::path lib = root / "small";
+        std::vector<SetlistSong> songs;
+        for (int i = 0; i < 30; ++i) {
+            makeSong(lib / ("s" + padded(i)), "Small " + padded(i), i % 7, 420 - 12 * i);
+            songs.push_back({lib / ("s" + padded(i)), "Small " + padded(i), "Band"});
+        }
+        makeSong(lib / "broken", "Broken", 3, 200);
+        fs::remove(lib / "broken" / "song.ogg"); // no audio: it cannot be played
+        songs.push_back({lib / "broken", "Broken", "Band"});
+        WeightCache cache;
+        size_t read = 0, total = 0;
+        const auto tiers = buildSetlists(songs, 3, &cache, [&](size_t r, size_t n) { read = r, total = n; });
+        check(read == 31 && cache.size() == 31 && !cache[(lib / "broken").string()].readable,
+              "a small library has every chart read");
+        check(tiers.size() == 6 && tiers[1].venue == 1 && tiers[2].venue == 3 && tiers.back().venue == 7 && ladder(tiers) &&
+                  !folders(tiers).count("broken"),
+              "thirty songs make six venues of five, from the garage to the stadium");
+        check(tiers.front().songs.front().folder == "s000" && tiers.back().songs.back().folder == "s029",
+              "the lightest chart opens the career, and the heaviest dealt closes it");
+        buildSetlists(songs, 3, &cache, [&](size_t r, size_t n) { read = r, total = n; });
+        check(total == 0, "an unreadable chart is not read again until it changes");
     }
 
     fs::remove_all(root);
