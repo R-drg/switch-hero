@@ -224,6 +224,23 @@ void VocalLane::draw(float x, float y, float w, float h, float lyricsBand, doubl
     glow(nowX, y + h / 2, 30, h * 1.2f, alpha(power ? ink::power : ink::white, .2f + .06f * float(std::sin(ui * 4))));
     rect(nowX - 1.5f, y + 2, 3, h - 4, alpha(power ? ink::power : ink::white, .85f));
 
+    // CLAP!: while a clap would deploy the singer's overdrive, the lane's
+    // edges light up and the word pulses behind the now-line, where the
+    // notes have gone by.
+    if (count && singers[0].session && singers[0].session->canDeploy(time)) {
+        const float pulse = .5f + .5f * float(std::sin(ui * 9));
+        for (float edge : {y + 1, y + h - 1}) {
+            glow(x + w / 2, edge, w * 1.2f, 44, alpha(ink::power, .45f + .3f * pulse));
+            rect(x, edge - 1.5f, w, 3, alpha(mix(ink::power, ink::white, .4f), .7f + .3f * pulse));
+        }
+        const char *word = lang::tr("CLAP!");
+        const float room = nowX - x - 50;
+        auto st = stamp(std::min(36.0f, 36 * room / std::max(1.0f, measure(word, Face::Stencil, 36))) * (1 + .06f * pulse),
+                        mix(ink::power, ink::white, .6f), ink::power);
+        st.align = Align::Center, st.glow = alpha(ink::power, .5f + .3f * pulse), st.glowSpread = 1.3f;
+        text(x + (nowX - x) * .45f, y + h / 2 - st.size * .55f, word, st);
+    }
+
     for (size_t s = 0; s < count; ++s) {
         const auto &singer = singers[s];
         const VocalSession *session = singer.session;
