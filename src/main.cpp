@@ -12,9 +12,12 @@
 #include "lang.hpp"
 #include "library.hpp"
 #include "look.hpp"
+#include "mic.hpp"
 #include "platform.hpp"
 #include "scores.hpp"
 #include "video.hpp"
+#include "vocal_lane.hpp"
+#include "vocals.hpp"
 #include <SDL.h>
 #include <algorithm>
 #include <array>
@@ -62,6 +65,18 @@ float fitSize(const std::string &s, const Style &style, float width) {
     const float w = measure(s, style.face, style.size, style.tracking) + style.outlineWidth * 2;
     return w > width ? style.size * width / w : style.size;
 }
+// A star power gauge's cue that a clap would deploy it: a pulsing glow, and a
+// lit frame where there is room for one, around the gauge at (x, y, w, h) as
+// ledMeter() draws it.
+void clapCue(float x, float y, float w, float h, double ui, bool frame) {
+    const float pulse = .5f + .5f * std::sin(float(ui) * 9);
+    glow(x + w / 2, y + h / 2, w * 1.5f, h * 4 + 30, alpha(ink::power, .45f + .3f * pulse));
+    if (!frame)
+        return;
+    const SDL_Color c = alpha(mix(ink::power, ink::white, .35f), .6f + .4f * pulse);
+    rect(x - 9, y - 9, w + 18, 2, c), rect(x - 9, y + h + 7, w + 18, 2, c);
+    rect(x - 9, y - 9, 2, h + 18, c), rect(x + w + 7, y - 9, 2, h + 18, c);
+}
 Style body(float size, SDL_Color c = ink::white) {
     Style s;
     s.face = Face::Body, s.size = size, s.top = s.bottom = c;
@@ -82,6 +97,8 @@ std::string timeText(double t) {
     return std::to_string(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + std::to_string(sec % 60);
 }
 uint64_t bit(int b) { return uint64_t(1) << b; }
+// settings.cfg's names for the kinds of input, by MicInput.
+const char *const micBoostKeys[MicInputs] = {"headset", "usb", "desktop"};
 struct Settings {
     // Two layouts, so switching controller mode never loses the other one's
     // buttons. The pad starts on L, ZL, R, ZR, B; the guitar on the patched
@@ -124,6 +141,20 @@ struct Settings {
     // is the heaviest thing the game can ask of the console.
     bool backgroundVideo = false;
     bool lyrics = true; // the sung line over the far end of the highway, for songs that chart one
+    // Vocals: how late the microphone hears the singer (calibrated like the
+    // audio offset), how quiet a voice still counts (0 low to 2 high), how
+    // loud the song's own singer stays while you sing (0 off, 1 quiet,
+    // 2 full; only songs with a separate vocals stem), and which input.
+    double micMs = 0;
+    int micSensitivity = 1, originalVocals = 2;
+    std::string micDevice;
+    // The boost, in dB, for each kind of input (MicInput): a USB microphone
+    // can be far quieter than a headset on the jack.
+    std::array<int, MicInputs> micBoost{};
+    float micGate() const {
+        static constexpr float gates[3] = {-48, -55, -62};
+        return gates[std::clamp(micSensitivity, 0, 2)];
+    }
     void load(const fs::path &path) {
         std::ifstream f(path);
         std::string line;
@@ -140,6 +171,14 @@ struct Settings {
             if (k == "last_song") {
                 // A folder name, spaces and all: the rest of the line.
                 std::getline(in >> std::ws, lastSong);
+                continue;
+            }
+            if (k == "mic_device") {
+                std::getline(in >> std::ws, micDevice);
+#ifdef __SWITCH__
+                if (micDevice != "usb" && micDevice != "headset")
+                    micDevice.clear(); // automatic
+#endif
                 continue;
             }
             double v;
@@ -188,7 +227,16 @@ struct Settings {
             if (k == "no_fail")
                 noFail = v != 0;
             if (k == "part")
-                part = whole(v, 0, 4);
+                part = whole(v, 0, 8); // Guitar, Bass, Rhythm, Co-op, Keys, Vocals, Harmony 1-3
+            if (k == "mic_ms")
+                micMs = std::clamp(v, -500.0, 500.0);
+            if (k == "mic_sensitivity")
+                micSensitivity = whole(v, 0, 2);
+            if (k == "original_vocals")
+                originalVocals = whole(v, 0, 2);
+            for (int i = 0; i < MicInputs; ++i)
+                if (k == std::string("mic_boost_") + micBoostKeys[i])
+                    micBoost[size_t(i)] = clampBoost(whole(v, 0, micBoostMax));
             if (k == "difficulty")
                 difficulty = whole(v, 0, 3);
             // Checked as a whole below: a damaged layout goes back to its default.
@@ -219,7 +267,13 @@ struct Settings {
           << "\nfilm_grain " << filmGrain << "\nstage " << stage
           << "\nsort_mode " << sortMode << "\nhit_window " << hitWindow << "\nmusic_volume " << musicVolume
           << "\nsfx_volume " << sfxVolume << "\nhighway " << highway << "\npalette " << palette << "\nrumble " << rumble
-          << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << "\nlyrics " << lyrics << '\n';
+          << "\nhit_ratings " << hitRatings << "\nbackground_video " << backgroundVideo << "\nlyrics " << lyrics
+          << "\nmic_ms " << micMs << "\nmic_sensitivity " << micSensitivity << "\noriginal_vocals " << originalVocals
+          << '\n';
+        if (!micDevice.empty())
+            f << "mic_device " << micDevice << '\n';
+        for (int i = 0; i < MicInputs; ++i)
+            f << "mic_boost_" << micBoostKeys[i] << ' ' << micBoost[size_t(i)] << '\n';
         if (language >= 0)
             f << "language " << language << '\n';
         if (!lastSong.empty())
@@ -1164,19 +1218,33 @@ void screenshot(const std::string &path) {
     }
 }
 
-// Parts in the order loadSong sorts them; Settings::part indexes this.
-const std::array<const char *, 5> partNames = {"Guitar", "Bass", "Rhythm", "Co-op", "Keys"};
+// Parts in the order loadSong sorts them, then the sung ones; Settings::part
+// indexes this.
+const std::array<const char *, 9> partNames = {"Guitar", "Bass", "Rhythm", "Co-op", "Keys",
+                                               "Vocals", "Harmony 1", "Harmony 2", "Harmony 3"};
 int partIndex(const std::string &instrument) {
     for (size_t i = 0; i < partNames.size(); ++i)
         if (instrument == partNames[i])
             return int(i);
     return 0;
 }
-std::vector<std::string> songParts(const Song &song) {
+// The VocalPartIndex a part name sings, or -1 for an instrument.
+int vocalPart(const std::string &part) {
+    for (int k = 0; k < VocalParts; ++k)
+        if (part == vocalPartName(k))
+            return k;
+    return -1;
+}
+// The five-fret parts, then, unless `sung` is false, the sung ones.
+std::vector<std::string> songParts(const Song &song, bool sung = true) {
     std::vector<std::string> parts;
     for (const auto &t : song.tracks)
         if (std::find(parts.begin(), parts.end(), t.instrument) == parts.end())
             parts.push_back(t.instrument);
+    if (sung)
+        for (int k = 0; k < VocalParts; ++k)
+            if (!song.vocals[size_t(k)].empty())
+                parts.push_back(vocalPartName(k));
     return parts;
 }
 // The track for one part and difficulty, or -1 when the chart has none.
@@ -1186,11 +1254,18 @@ int findTrack(const Song &song, const std::string &instrument, int difficulty) {
             return int(i);
     return -1;
 }
+// Whether a part can be played at a difficulty. A sung part has one chart
+// for every difficulty: the difficulty sets how it is judged.
+bool charted(const Song &song, const std::string &part, int difficulty) {
+    if (const int k = vocalPart(part); k >= 0)
+        return !song.vocals[size_t(k)].empty() && difficulty >= 0 && difficulty < 4;
+    return findTrack(song, part, difficulty) >= 0;
+}
 // The charted difficulty nearest `want`, taking the easier one on a tie.
 int nearestDifficulty(const Song &song, const std::string &instrument, int want) {
     for (int step = 0; step < 4; ++step)
         for (int d : {want - step, want + step})
-            if (d >= 0 && d < 4 && findTrack(song, instrument, d) >= 0)
+            if (d >= 0 && d < 4 && charted(song, instrument, d))
                 return d;
     return want;
 }
@@ -1229,6 +1304,57 @@ void hints(const std::vector<std::pair<std::string, std::string>> &items, float 
         x += 34 + measure(label, Face::Body, 17) + 36;
     }
 }
+// A list that can hold more rows than its space: only the rows that fit are
+// drawn, in a window that follows the cursor. When everything fits it changes
+// nothing. One lives as long as its screen, so the window stays put while the
+// cursor moves inside it.
+struct ScrollList {
+    int top = 0, first = 0, last = 0, count = 0; // rows [first, last) of count show
+    // Rows `spacing` apart from `from`, each reaching `extent` below its own
+    // position, all ending above `limit`: how many of them fit.
+    static int fit(float from, float spacing, float extent, float limit) {
+        return std::max(1, int((limit - extent - from) / spacing) + 1);
+    }
+    // Moves the window as little as it can to keep the cursor in it, and the
+    // row beyond the cursor too when the window has room for it. A cursor that
+    // wraps from one end to the other takes the window with it.
+    void follow(int cursor, int rows, int fits) {
+        count = rows;
+        if (rows <= fits) {
+            top = first = 0, last = rows;
+            return;
+        }
+        const int margin = fits >= 4 ? 1 : 0;
+        top = std::clamp(top, cursor + margin + 1 - fits, cursor - margin);
+        top = std::clamp(top, 0, rows - fits);
+        first = top, last = top + fits;
+    }
+};
+// Where a list runs on past its window: a shadow over the edge and a small
+// chevron with how many rows are hidden, above (top) and below (bottom).
+void scrollMarks(const ScrollList &list, float x, float w, float top, float bottom, double ui) {
+    const float cx = x + w / 2, bob = 2 * std::sin(float(ui) * 4);
+    char more[16];
+    auto mark = [&](float edge, float dir, int hidden) {
+        // The shadow deepens towards the edge, as if the rows ran under it.
+        const float inner = edge + dir * 30;
+        const SDL_Color dark{0, 0, 0, 170}, clear{0, 0, 0, 0};
+        if (dir > 0)
+            quad({x, edge}, {x + w, edge}, {x + w, inner}, {x, inner}, dark, dark, clear, clear);
+        else
+            quad({x, inner}, {x + w, inner}, {x + w, edge}, {x, edge}, clear, clear, dark, dark);
+        const float tip = edge + dir * (3 - bob), base = tip + dir * 11;
+        glow(cx, tip + dir * 5, 60, 30, alpha(ink::acid, .4f));
+        thickLine(cx - 14, base, cx, tip, 4, ink::acid);
+        thickLine(cx, tip, cx + 14, base, 4, ink::acid);
+        std::snprintf(more, sizeof more, "+%d", hidden);
+        text(cx + 22, std::min(tip, base) - 4, more, body(17, ink::acid));
+    };
+    if (list.first > 0)
+        mark(top, 1, list.first);
+    if (list.last < list.count)
+        mark(bottom, -1, list.count - list.last);
+}
 // A vertical menu. The selected item is written in Sharpie on a strip of
 // tape; the rest are stamped in chrome, dimmed when they cannot be picked.
 void menu(float cx, float y, float spacing, const std::vector<std::string> &items, int selected, double ui,
@@ -1260,7 +1386,7 @@ void menu(float cx, float y, float spacing, const std::vector<std::string> &item
 
 // The options screens: a short list of categories, each opening its own page,
 // so every setting sits under a name that says what it is for.
-enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage };
+enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage, MicCheck, MicCalibrate, MicDelay, MicSensitivity, OriginalVocals, Microphone, MicBoost };
 struct OptionRow {
     Opt id;
     int fret = 0;
@@ -1269,14 +1395,20 @@ struct OptionRow {
     std::string glyph;   // the button to press, drawn before the value
     std::string note;    // small print after the label
 };
-const std::array<std::pair<const char *, const char *>, 6> optionPages = {
+const std::array<std::pair<const char *, const char *>, 7> optionPages = {
     std::pair{"GAMEPLAY", "controller mode, no fail, note speed, lefty"},
     {"AUDIO", "music and sound effect volume"},
     {"AUDIO / VIDEO SYNC", "calibrate if notes feel early or late"},
     {"CONTROLS", "fret buttons and controller test"},
     {"CUSTOMIZE", "highway and note colors"},
+    {"VOCALS", "microphone check, mic delay and karaoke"},
     {"LANGUAGE", "English or Portuguese"}};
-constexpr int CustomizePage = 4;
+constexpr int CustomizePage = 4, VocalsPage = 5, LanguagePage = 6;
+// The original vocals while you sing: off, quiet or full (Settings::originalVocals).
+float originalVocalsGain(int setting) {
+    static constexpr float gains[3] = {0, .25f, 1};
+    return gains[std::clamp(setting, 0, 2)];
+}
 std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset) {
     const std::string a = acceptGlyph(s.wiiGuitar);
     auto ms = [](double v) { return (v > 0 ? "+" : "") + std::to_string(int(v)) + " ms"; };
@@ -1350,7 +1482,46 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
                             tr("This build has no video support."), false});
         rows.push_back({Opt::Lyrics, 0, tr("Lyrics"), tr(s.lyrics ? "ON" : "OFF"),
                         tr("Shows the words over the highway as they are sung, for songs that have them."), true});
-    } else if (page == 5) {
+    } else if (page == VocalsPage) {
+        rows.push_back({Opt::MicCheck, 0, tr("Mic check"), tr("TO OPEN"),
+                        tr("The mic's level and the note it hears, and Auto-level to set the boost. Try it first."),
+                        false, a});
+        auto boost = [](int db) { return "+" + std::to_string(db) + " dB"; };
+        const char *const boostHelp = "Makes a quiet mic louder before anything listens to it. Auto-level on the "
+                                      "mic check sets it for you.";
+#ifdef __SWITCH__
+        // The console chooses between a USB microphone and the headset jack,
+        // each with its own boost.
+        rows.push_back({Opt::Microphone, 0, tr("Microphone"),
+                        tr(s.micDevice == "usb" ? "USB MIC" : s.micDevice == "headset" ? "HEADSET JACK" : "AUTO"),
+                        tr(s.micDevice == "usb"       ? "Only a USB microphone. Without one, a song with vocals will not start."
+                           : s.micDevice == "headset" ? "Only a headset on the headphone jack, even with a USB microphone in."
+                                                      : "A USB microphone when one is plugged in, otherwise a headset on the "
+                                                        "headphone jack."),
+                        true});
+        rows.push_back({Opt::MicBoost, int(MicInput::Usb), tr("USB mic boost"),
+                        boost(s.micBoost[size_t(MicInput::Usb)]), tr(boostHelp), true});
+        rows.push_back({Opt::MicBoost, int(MicInput::Headset), tr("Headset boost"),
+                        boost(s.micBoost[size_t(MicInput::Headset)]), tr(boostHelp), true});
+#else
+        rows.push_back({Opt::Microphone, 0, tr("Microphone"), s.micDevice.empty() ? std::string(tr("DEFAULT")) : s.micDevice,
+                        tr("The input to sing into."), true});
+        rows.push_back({Opt::MicBoost, int(MicInput::Desktop), tr("Mic boost"),
+                        boost(s.micBoost[size_t(MicInput::Desktop)]), tr(boostHelp), true});
+#endif
+        static const char *const sensitivity[] = {"LOW", "NORMAL", "HIGH"};
+        rows.push_back({Opt::MicSensitivity, 0, tr("Mic sensitivity"), tr(sensitivity[s.micSensitivity]),
+                        tr("How quiet a voice still counts. Lower it if background noise scores."), true});
+        rows.push_back({Opt::MicCalibrate, 0, tr("Calibrate mic"), tr("TO START"),
+                        tr("Calibrate audio first. Then clap or tap the mic on every click to measure its delay."),
+                        false, a});
+        rows.push_back({Opt::MicDelay, 0, tr("Mic delay"), ms(s.micMs),
+                        tr("Fine-tune by hand in 5 ms steps. Positive makes up for a mic that hears you late."), true});
+        static const char *const original[] = {"OFF", "QUIET", "FULL"};
+        rows.push_back({Opt::OriginalVocals, 0, tr("Original vocals"), tr(original[s.originalVocals]),
+                        tr("The original singer while you sing. Works only on songs with a separate vocals track (vocals.ogg)."),
+                        true});
+    } else if (page == LanguagePage) {
         // Each language is shown in its own name, so a player who cannot read
         // the current one still recognises theirs.
         rows.push_back({Opt::Language, 0, tr("Language"),
@@ -1466,6 +1637,10 @@ int main(int argc, char **argv) {
                     for (auto &t : song.tracks)
                         std::cout << "  " << t.instrument << " " << difficultyName(t.difficulty) << ": "
                                   << t.notes.size() << " note groups\n";
+                    for (int k = 0; k < VocalParts; ++k)
+                        if (!song.vocals[size_t(k)].empty())
+                            std::cout << "  " << vocalPartName(k) << ": " << song.vocals[size_t(k)].notes.size()
+                                      << " notes, " << song.vocals[size_t(k)].phrases.size() << " phrases\n";
                     for (auto &w : song.warnings)
                         std::cout << "  WARNING: " << w << '\n';
                 } catch (const std::exception &ex) {
@@ -1624,7 +1799,7 @@ int main(int argc, char **argv) {
         std::array<int, Controller::maxPlayers> seatFrom{}; // Battle: who threw the attack a board is under
         double lastRivalStrike = -1e9;
         size_t rivalTarget = 0; // the board the rival's last attack went to
-        int bandStarsNow = 0, battleWinner = -1;
+        int bandStarsNow = 0, battleWinner = -1, singerStars = 0;
         auto attackMode = [&]() { return multiMode == MultiMode::BandDuel || multiMode == MultiMode::Battle; };
         auto careerFile = [&]() { return bandCareer ? bandPath : careerPath; };
         // Puts the solo or the band career in `career`.
@@ -1699,7 +1874,7 @@ int main(int argc, char **argv) {
             settings.backgroundVideo = true;
         Audio audio;
         audio.start(); // interface sounds work from the song list onward
-        enum class Screen { Language, Main, Library, Select, Playing, Paused, Countdown, Results, Settings, Calibrate, Download, Sections, Lobby, Career, Shop, Battle };
+        enum class Screen { Language, Main, Library, Select, Playing, Paused, Countdown, Results, Settings, Calibrate, Download, Sections, Lobby, Career, Shop, Battle, MicCheck };
         // The first start asks for a language before anything else.
         Screen screen = settings.language < 0 ? Screen::Language : Screen::Main;
         int languageRow = int(lang::current());
@@ -1717,6 +1892,39 @@ int main(int argc, char **argv) {
         bool wasPower = false;
         std::unique_ptr<Song> song;
         std::unique_ptr<Session> session;
+        // Vocals. In single player `vocal` is the singer's run and `session`
+        // is null; singPart is the VocalPartIndex being sung, or -1 when the
+        // run is an instrument's. The microphone stays open only while a song
+        // that is being sung is on screen (and on the mic check), see below.
+        std::unique_ptr<VocalSession> vocal;
+        int singPart = -1, singDifficulty = 3;
+        Microphone mic;
+        std::vector<PitchFrame> micFrames;
+        micFrames.reserve(512);
+        bool micTried = false;
+        PitchTrail singerTrail;
+        VocalLane vocalLane;
+        int shownRated = -1;
+        // The mic check screen: the last second or so of pitch, the loudest
+        // recent level, and when a note and a clap were last heard.
+        PitchTrail micTrail;
+        float micPeak = -99, micLevel = -99, micPitch = -1;
+        double micHeardAt = -1e9, micOnsetAt = -1e9;
+        // Auto-level on the mic check: 0 off, 1 listening to the room, 2 to the
+        // singer, 3 done (the result shows until something else is pressed).
+        int levelStep = 0;
+        double levelStepAt = 0;
+        std::vector<float> levelQuiet, levelSung;
+        levelQuiet.reserve(512), levelSung.reserve(512);
+        AutoLevel levelResult;
+        // Why the mic is not listening, translated, with the console's code.
+        auto micProblem = [&]() {
+            const std::string code = mic.errorCode();
+            return tr("No microphone: {}", tr(mic.error())) + (code.empty() ? "" : " (" + code + ")");
+        };
+        // Multiplayer's microphone seat: the part it sings (-1 when nobody
+        // sings) and how hard. It needs no controller: any player sets it up.
+        int micSeat = -1, micSeatDiff = 3;
         // Split-screen multiplayer. `multi` is null in single player, and every
         // multiplayer branch below is guarded on it, so the single-player path
         // stays exactly the code it was.
@@ -1837,7 +2045,10 @@ int main(int argc, char **argv) {
         constexpr double resultsLockout = 1.0;
         int countdownShown = 0;
         // Where the options and download screens hand back to.
-        Screen optionsReturn = Screen::Main, downloadReturn = Screen::Main;
+        Screen optionsReturn = Screen::Main, downloadReturn = Screen::Main, micCheckReturn = Screen::Settings;
+        // The windows of the lists that can outgrow their plates: the options
+        // categories, an options page, and the instruments of a song.
+        ScrollList optionsScroll, pageScroll, partScroll;
         // Song setup, as Guitar Hero asks it: which part, then how hard.
         std::vector<std::string> parts;
         int selectStep = 1, partRow = 0, diffRow = 3;
@@ -1888,6 +2099,12 @@ int main(int argc, char **argv) {
         // A stamp from before the previous clock read belongs to an earlier
         // frame; clamp the age so a stalled event queue cannot throw a press far
         // into the past.
+        // When a microphone frame was sung, on the song clock: its capture time
+        // carried over from this frame's clock read, less the mic delay (which,
+        // like the audio offset, is measured on this same clock).
+        auto micTime = [&](double captured, double songNow, bool delay = true) {
+            return songNow - std::max(0.0, clockSeconds - captured) - (delay ? settings.micMs / 1000 : 0);
+        };
         auto pressTime = [&](double time) {
             if (pressedAtSeconds >= 0 && pressedAtSeconds >= previousClockSeconds)
                 return time - std::min(.05, std::max(0.0, clockSeconds - pressedAtSeconds));
@@ -1914,7 +2131,7 @@ int main(int argc, char **argv) {
         // to follow. Video: the clicks go silent and notes scroll down a highway;
         // tap as they cross the line.
         TapCalibration calibration;
-        bool calibratingVideo = false;
+        bool calibratingVideo = false, calibratingMic = false;
         uint8_t calibrationFrets = 0;
         Song calibrationSong;
         calibrationSong.tempos = {{0, 120, 0}};
@@ -1964,8 +2181,8 @@ int main(int argc, char **argv) {
         std::unique_ptr<Session> previewSession;
         double previewClock = 1e9;
         SDL_Texture *previewTarget = nullptr;
-        auto startCalibration = [&](bool video) {
-            calibratingVideo = video;
+        auto startCalibration = [&](bool video, bool mic = false) {
+            calibratingVideo = video, calibratingMic = mic;
             calibration = TapCalibration{};
             calibration.period = .5; // 120 BPM
             calibrationFrets = 0;
@@ -1984,9 +2201,11 @@ int main(int argc, char **argv) {
         };
         // Audio is measured on the raw song clock, so its result is the offset
         // itself. Video is measured with the audio offset applied, so its result
-        // corrects the current visual offset.
+        // corrects the current visual offset. The mic is measured on the song
+        // clock as a song runs it (audio offset applied, mic delay not), so its
+        // result is the mic delay itself.
         auto calibrationTime = [&]() {
-            return readClock(audio.position() - (calibratingVideo ? settings.audioMs / 1000 : 0));
+            return readClock(audio.position() - (calibratingVideo || calibratingMic ? settings.audioMs / 1000 : 0));
         };
         auto calibrationResult = [&]() {
             const double ms = std::round(calibration.median() * 1000);
@@ -2262,6 +2481,20 @@ int main(int argc, char **argv) {
         };
         // Fresh run state shared by a whole song and each practice loop.
         auto newRun = [&]() {
+            if (singPart >= 0) {
+                callout.clear(), calloutSub.clear(), calloutAt = -1, milestone = 0, wasPower = false;
+                shownMisses = 0, shownCount = -1, shownScore = 0, shownMultiplier = 1, shownSoloAt = -1e9;
+                session.reset();
+                duelState.reset(), duelOutcome = 0;
+                vocal = std::make_unique<VocalSession>(*song, song->vocals[size_t(singPart)], singDifficulty);
+                vocal->noFail = settings.noFail || practiceMode;
+                vocal->gate = settings.micGate();
+                if (practiceMode)
+                    vocal->startAt(practiceFrom);
+                singerTrail.clear(), shownRated = -1;
+                return;
+            }
+            vocal.reset();
             session = std::make_unique<Session>(*song, song->tracks[trackIndex]);
             session->gamepadMode = settings.gamepad && !settings.wiiGuitar;
             session->noFail = (settings.noFail || practiceMode) && !duelRun;
@@ -2292,6 +2525,20 @@ int main(int argc, char **argv) {
         auto start = [&]() {
             if (!song)
                 return;
+            if (singPart >= 0 && song->vocals[size_t(singPart)].empty())
+                singPart = -1;
+            if (singPart >= 0) {
+                // Without a microphone there is nothing to sing into: say so
+                // rather than start a song that can only be failed.
+                mic.setGate(settings.micGate());
+                if (!mic.open(settings.micDevice)) {
+                    audio.playSfx(Sfx::Back);
+                    message = micProblem();
+                    screen = Screen::Select, selectStep = 1;
+                    return;
+                }
+                vocalLane.setup(*song, singPart >= Harmony1);
+            }
             try {
                 look::prepareGems();
                 if (practiceMode) {
@@ -2306,6 +2553,8 @@ int main(int argc, char **argv) {
                 }
                 multi.reset(); // single player owns the screen again
                 newRun();
+                // Karaoke: the song's own singer, turned down while you sing.
+                audio.setVocalsGain(singPart >= 0 ? originalVocalsGain(settings.originalVocals) : 1);
                 openVideo();
                 previewActive = false, previewFolder.clear(); // load() replaced the preview
                 settings.lastSong = song->folder.filename().string();
@@ -2323,7 +2572,8 @@ int main(int argc, char **argv) {
         auto openLobby = [&]() {
             if (!song)
                 return;
-            lobbyParts = songParts(*song);
+            lobbyParts = songParts(*song, false); // the singer has a seat of their own, the mic
+            micSeat = -1, micSeatDiff = careerRun ? career.difficulty : settings.difficulty;
             for (auto &s : seats) {
                 // A fresh seat for this song, keeping the player's highway and colours.
                 const int highway = s.highway < 0 ? settings.highway : s.highway;
@@ -2357,9 +2607,9 @@ int main(int argc, char **argv) {
                 duelState->armed = 1;
                 seatThrown[i] = duelState->fire(time), seatThrownAt[i] = time;
                 // An attack also pulls any bandmate who dropped out back in.
-                for (size_t k = 0; k < multi->size(); ++k)
+                for (size_t k = 0; k < multi->members(); ++k)
                     if (multi->isOut(k))
-                        multi->out[k] = 0, (*multi)[k].meter = MultiSession::reviveMeter, multi->savedAt = time;
+                        multi->out[k] = 0, multi->meterOf(k) = MultiSession::reviveMeter, multi->savedAt = time;
                 audio.playSfx(Sfx::StarPower);
                 return;
             }
@@ -2391,6 +2641,10 @@ int main(int argc, char **argv) {
                 seatStars[i] = failed ? 0 : starsFor((*multi)[i].accuracy(), false);
                 stars.push_back(seatStars[i]);
             }
+            // The singer's stars count towards the band's like anyone's.
+            singerStars = (failed || multi->singers.empty()) ? 0 : starsFor(multi->singers.front().accuracy(), false);
+            if (!multi->singers.empty())
+                stars.push_back(singerStars);
             bandStarsNow = failed ? 0 : career::bandAverage(stars);
             if (multiMode == MultiMode::Battle) {
                 // The last one standing, or the fullest meter, then the best score.
@@ -2464,10 +2718,21 @@ int main(int argc, char **argv) {
                 tracks.push_back(&song->tracks[size_t(index)]);
                 whose.push_back(p);
             }
-            if (tracks.size() < 2) {
+            const int sung = multiMode == MultiMode::Battle || micSeat < 0 || song->vocals[size_t(micSeat)].empty() ? -1 : micSeat;
+            if (tracks.size() + (sung >= 0 ? 1 : 0) < 2) {
                 message = tr("Multiplayer needs at least two players");
                 audio.playSfx(Sfx::Back);
                 return;
+            }
+            if (sung >= 0) {
+                mic.setGate(settings.micGate());
+                if (!mic.open(settings.micDevice)) {
+                    message = micProblem();
+                    audio.playSfx(Sfx::Back);
+                    return;
+                }
+                vocalLane.setup(*song, sung >= Harmony1);
+                singerTrail.clear(), shownRated = -1;
             }
             try {
                 // Every player's gems, fret buttons and highway surface are made
@@ -2480,6 +2745,12 @@ int main(int argc, char **argv) {
                 look::preparePalette(size_t(settings.palette));
                 audio.load(*song, std::move(readyAudio));
                 multi = std::make_unique<MultiSession>(*song, tracks, settings.hitWindow);
+                if (sung >= 0) {
+                    multi->addSinger(*song, sung, micSeatDiff);
+                    multi->singers.back().gate = settings.micGate();
+                }
+                audio.setVocalsGain(sung >= 0 ? originalVocalsGain(settings.originalVocals) : 1);
+                vocal.reset();
                 lobbySeats = whose;
                 openVideo();
                 // Band rules, attacks and the rival, for the modes that have them.
@@ -2760,7 +3031,8 @@ int main(int argc, char **argv) {
             // controller test (B is pressed to test it), or in Wii guitar mode,
             // where it is the orange fret. Minus still works everywhere.
             const bool bBacks = !settings.wiiGuitar && screen != Screen::Playing && screen != Screen::Countdown &&
-                                !(screen == Screen::Calibrate && !calibration.done()) && remapping < 0 && !diagnostics;
+                                !(screen == Screen::Calibrate && !calibration.done() && !calibratingMic) && remapping < 0 &&
+                                !diagnostics;
             back = back || (bBacks && press(0));
             bool secondary = press(2) || (guitarMenu && press(yellowFret));
             // Nothing is pressed while a song or the setlists load: the screen
@@ -2796,6 +3068,31 @@ int main(int argc, char **argv) {
                 message.clear();
                 screen = Screen::Settings;
             };
+            // The microphone listens while a sung song is on screen, on the mic
+            // check and while it is calibrated, and is closed otherwise, so the
+            // console's input is held only while it is needed.
+            {
+                const bool singing = (vocal || (multi && !multi->singers.empty())) &&
+                                     (screen == Screen::Playing || screen == Screen::Paused || screen == Screen::Countdown);
+                const bool wantMic = singing || screen == Screen::MicCheck || (screen == Screen::Calibrate && calibratingMic);
+                if (!wantMic) {
+                    if (mic.active())
+                        mic.close();
+                    micTried = false;
+                } else if (!mic.active() && !micTried) {
+                    micTried = true;
+                    mic.setGate(settings.micGate());
+                    if (!mic.open(settings.micDevice))
+                        message = micProblem();
+                }
+                mic.setGate(settings.micGate());
+                mic.setBoost(settings.micBoost[size_t(mic.kind())]);
+                micFrames.clear();
+                mic.drain(micFrames);
+                // A microphone that stops mid-song (unplugged) says so.
+                if (mic.active() && !mic.error().empty() && message.empty())
+                    message = micProblem();
+            }
             if (screen == Screen::Language) {
                 // Moving the cursor switches the language at once, so each
                 // choice previews itself. There is nothing to back out to.
@@ -3075,6 +3372,20 @@ int main(int argc, char **argv) {
                         screen = Screen::Select, selectStep = 1;
                 }
             } else if (screen == Screen::Lobby) {
+                // Off, then each part the song has for a voice. Player versus
+                // player has no mic: its attacks are thrown with a button.
+                auto cycleMic = [&]() {
+                    if (multiMode == MultiMode::Battle || (!hasVocals(*song) && !hasHarmonies(*song)))
+                        return;
+                    for (int step = 1; step <= VocalParts + 1; ++step) {
+                        const int next = (micSeat + 1 + step) % (VocalParts + 1) - 1;
+                        if (next < 0 || !song->vocals[size_t(next)].empty()) {
+                            micSeat = next;
+                            break;
+                        }
+                    }
+                    audio.playSfx(Sfx::Toggle, .8f);
+                };
                 // Every seat is driven by its own pad, so four people configure
                 // themselves at once instead of passing one controller around.
                 for (size_t p = 0; p < seats.size(); ++p) {
@@ -3100,6 +3411,14 @@ int main(int argc, char **argv) {
                             audio.playSfx(Sfx::Select, .7f);
                         }
                         continue;
+                    }
+                    // The microphone seat has no pad of its own, since a singer may
+                    // not hold one: any player picks what it sings (Y) and how hard (X).
+                    if (seatPress(2))
+                        cycleMic();
+                    if (seatPress(3) && micSeat >= 0) {
+                        micSeatDiff = (micSeatDiff + 1) % 4;
+                        audio.playSfx(Sfx::Toggle, .8f);
                     }
                     // Up/down (or the strum bar) picks a row, left/right changes it.
                     if (pUp || pDown) {
@@ -3148,6 +3467,10 @@ int main(int argc, char **argv) {
                     if (seatPress(6))
                         launch(LaunchKind::Multi);
                 }
+                if (key(SDL_SCANCODE_M))
+                    cycleMic();
+                if (key(SDL_SCANCODE_N) && micSeat >= 0)
+                    micSeatDiff = (micSeatDiff + 1) % 4;
                 if (screen == Screen::Lobby && (pause || key(SDL_SCANCODE_SPACE)))
                     launch(LaunchKind::Multi);
             } else if (screen == Screen::Library && confirmDelete) {
@@ -3301,16 +3624,24 @@ int main(int argc, char **argv) {
                     // Uncharted difficulties are shown but skipped over.
                     if (up || down) {
                         for (int d = diffRow + (down ? 1 : -1); d >= 0 && d < 4; d += down ? 1 : -1)
-                            if (findTrack(*song, selectedPart(), d) >= 0) {
+                            if (charted(*song, selectedPart(), d)) {
                                 diffRow = d;
                                 audio.playSfx(Sfx::Move);
                                 break;
                             }
                     }
-                    if (accept) {
-                        const int t = findTrack(*song, selectedPart(), diffRow);
-                        if (t >= 0) {
+                    const int sung = vocalPart(selectedPart());
+                    if (sung >= 0 && (secondary || key(SDL_SCANCODE_TAB))) {
+                        // A singer can check the mic before the song starts.
+                        audio.playSfx(Sfx::Select, .7f);
+                        micCheckReturn = Screen::Select;
+                        micTrail.clear(), micPeak = -99, micHeardAt = micOnsetAt = -1e9, levelStep = 0;
+                        screen = Screen::MicCheck;
+                    } else if (accept) {
+                        const int t = sung >= 0 ? 0 : findTrack(*song, selectedPart(), diffRow);
+                        if (charted(*song, selectedPart(), diffRow) && t >= 0) {
                             trackIndex = size_t(t);
+                            singPart = sung, singDifficulty = diffRow;
                             settings.part = partIndex(selectedPart());
                             settings.difficulty = diffRow;
                             try {
@@ -3691,6 +4022,51 @@ int main(int argc, char **argv) {
                                 audio.playSfx(Sfx::Toggle, .8f);
                         }
                         break;
+                    case Opt::MicCheck:
+                        if (accept) {
+                            audio.playSfx(Sfx::Select, .7f);
+                            micCheckReturn = Screen::Settings;
+                            micTrail.clear(), micPeak = -99, micHeardAt = micOnsetAt = -1e9, levelStep = 0;
+                            screen = Screen::MicCheck;
+                        }
+                        break;
+                    case Opt::MicCalibrate:
+                        if (accept) {
+                            audio.playSfx(Sfx::Select);
+                            startCalibration(false, true);
+                        }
+                        break;
+                    case Opt::MicDelay:
+                        settings.micMs = std::clamp(settings.micMs + delta * 5, -500.0, 500.0);
+                        break;
+                    case Opt::MicSensitivity:
+                        if (accept)
+                            settings.micSensitivity = (settings.micSensitivity + 1) % 3;
+                        else if (delta)
+                            settings.micSensitivity = std::clamp(settings.micSensitivity + delta, 0, 2);
+                        break;
+                    case Opt::OriginalVocals:
+                        if (accept)
+                            settings.originalVocals = (settings.originalVocals + 2) % 3;
+                        else if (delta)
+                            settings.originalVocals = std::clamp(settings.originalVocals + delta, 0, 2);
+                        break;
+                    case Opt::Microphone:
+                        if (delta || accept) {
+                            const auto inputs = Microphone::devices();
+                            size_t at = 0;
+                            for (size_t i = 0; i < inputs.size(); ++i)
+                                if (inputs[i] == settings.micDevice)
+                                    at = i;
+                            at = (at + inputs.size() + (delta < 0 ? size_t(-1) : 1)) % inputs.size();
+                            settings.micDevice = inputs[at];
+                        }
+                        break;
+                    case Opt::MicBoost: {
+                        int &db = settings.micBoost[size_t(row.fret)];
+                        db = clampBoost(db + delta * micBoostStep);
+                        break;
+                    }
                     case Opt::Test:
                         if (accept) {
                             diagnostics = true;
@@ -3823,6 +4199,30 @@ int main(int argc, char **argv) {
                         }
                         seatWasPower[i] = p.powerActive;
                     }
+                    // The singer: frames from the mic, and overdrive, which (with no
+                    // pad to throw attacks with) always works as star power.
+                    for (size_t k = 0; k < multi->singers.size(); ++k) {
+                        auto &sg = multi->singers[k];
+                        mic.align(time);
+                        for (const auto &f : micFrames) {
+                            const double at = micTime(f.time, time);
+                            sg.sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel, f.onsetRise});
+                            singerTrail.add(at, f.pitch);
+                        }
+                        sg.update(time);
+                        if (sg.powerActive && !wasPower) {
+                            callout = "STAR POWER!", calloutAt = now();
+                            audio.playSfx(Sfx::StarPower);
+                        }
+                        wasPower = sg.powerActive;
+                        if (sg.lastRated != shownRated) {
+                            shownRated = sg.lastRated;
+                            if (sg.phrases[size_t(shownRated)].rating == int(VocalRating::Awful) && now() - lastMissSound > .4) {
+                                audio.playSfx(Sfx::Miss, .5f);
+                                lastMissSound = now();
+                            }
+                        }
+                    }
                     if (time < 0) {
                         // Count the song in with drumstick clicks, as single
                         // player does over its lead-in.
@@ -3898,6 +4298,89 @@ int main(int argc, char **argv) {
                         multi.reset(), duelState.reset();
                         message.clear();
                         screen = multiHome();
+                    }
+                }
+            } else if (screen == Screen::Playing && vocal) {
+                const double time = songTime();
+                if (pause || (back && !(ctl.star == 4 && press(4)))) {
+                    frozen = time;
+                    audio.pause(true);
+                    audio.playSfx(Sfx::Back);
+                    screen = Screen::Paused;
+                } else {
+                    // A file feeding the mic (desktop tests) keeps in step with the song.
+                    mic.align(time);
+                    // Overdrive also answers the star power button, for a singer holding a pad.
+                    if (press(ctl.star) || key(SDL_SCANCODE_LSHIFT))
+                        vocal->activate();
+                    for (const auto &f : micFrames) {
+                        const double at = micTime(f.time, time);
+                        vocal->sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel, f.onsetRise});
+                        singerTrail.add(at, f.pitch);
+                    }
+                    vocal->update(time);
+                    if (time < runStart) {
+                        const int count = int(std::ceil(runStart - time));
+                        if (count != shownCount) {
+                            shownCount = count;
+                            audio.playSfx(Sfx::Count, .8f);
+                        }
+                    }
+                    if (vocal->lastRated != shownRated) {
+                        // An awful phrase stings like a dropped note; a run of
+                        // awesome ones shimmers like a streak.
+                        shownRated = vocal->lastRated;
+                        const int r = vocal->phrases[size_t(shownRated)].rating;
+                        if (r == int(VocalRating::Awful)) {
+                            audio.playSfx(Sfx::Miss, .5f);
+                            if (settings.rumble)
+                                controller.rumble(.35f, .06);
+                        } else if (r == int(VocalRating::Awesome) && vocal->streak % 4 == 0)
+                            audio.playSfx(Sfx::Streak, .7f);
+                    }
+                    if (vocal->powerActive && !wasPower) {
+                        callout = "STAR POWER!", calloutSub.clear();
+                        calloutAt = powerFlashAt = now();
+                        audio.playSfx(Sfx::StarPower);
+                        if (settings.rumble)
+                            controller.rumble(1, .35);
+                    }
+                    wasPower = vocal->powerActive;
+                    if (vocal->failed) {
+                        audio.pause(true);
+                        audio.playSfx(Sfx::Fail);
+                        frozen = time;
+                        screen = Screen::Results;
+                    } else if (auto e = audio.error(); !e.empty()) {
+                        audio.pause(true);
+                        screen = Screen::Paused;
+                        message = e;
+                    } else if (practiceMode && (time > practiceTo + .4 || audio.position() > audio.duration() + 0.3)) {
+                        vocal->update(time + 1); // the loop's last phrase is rated before it restarts
+                        lastLoopPct = int(vocal->accuracy() * 100);
+                        ++practiceLoops;
+                        restartLoop();
+                    } else if (!practiceMode && audio.position() > audio.duration() + 0.3) {
+                        vocal->update(time + 1);
+                        audio.pause(true);
+                        audio.playSfx(Sfx::Win);
+                        frozen = time;
+                        screen = Screen::Results;
+                        // Recorded like any part: stars from the share of each
+                        // phrase filled; a "full combo" is no phrase under Good.
+                        const double accuracy = vocal->accuracy();
+                        const int under = vocal->ratings[0] + vocal->ratings[1] + vocal->ratings[2];
+                        const std::string folder = song->folder.filename().string(), part = vocalPartName(singPart);
+                        const auto *before = scores.find(folder, part, singDifficulty);
+                        previousBest = before ? before->score : -1;
+                        newBest = scores.submit(folder, part, singDifficulty,
+                                                {int(vocal->score), starsFor(accuracy, false), int(accuracy * 100),
+                                                 under == 0 && vocal->rated() > 0});
+                        try {
+                            scores.save(scoresPath);
+                        } catch (const std::exception &e) {
+                            message = e.what();
+                        }
                     }
                 }
             } else if (screen == Screen::Playing) {
@@ -4134,6 +4617,53 @@ int main(int argc, char **argv) {
                     countdownShown = int(std::ceil(left));
                     audio.playSfx(Sfx::Count, .8f);
                 }
+            } else if (screen == Screen::MicCheck) {
+                // Everything the mic hears, live: level, pitch and claps.
+                for (const auto &f : micFrames) {
+                    micLevel = f.level;
+                    micPeak = std::max(micPeak, f.level);
+                    if (f.pitch >= 0)
+                        micPitch = f.pitch, micHeardAt = f.time;
+                    // Claps, as loud and sharp as it takes to deploy star power.
+                    if (f.onset && VocalSession::clapAtMic(f.onsetLevel, f.onsetRise))
+                        micOnsetAt = f.time;
+                    micTrail.add(f.time, f.pitch);
+                    // Auto-level: the room, then the singer, each after half a
+                    // second to settle in.
+                    if (levelStep == 1 && f.time >= levelStepAt + .5)
+                        levelQuiet.push_back(f.level);
+                    if (levelStep == 2 && f.time >= levelStepAt + .5)
+                        levelSung.push_back(f.level);
+                }
+                int &boost = settings.micBoost[size_t(mic.kind())];
+                const bool measuring = levelStep == 1 || levelStep == 2;
+                if (levelStep == 1 && now() - levelStepAt >= 3.5) {
+                    levelStep = 2, levelStepAt = now();
+                    audio.playSfx(Sfx::Count, .8f);
+                } else if (levelStep == 2 && now() - levelStepAt >= 3.5) {
+                    levelResult = autoLevel(levelQuiet, levelSung, boost, settings.micGate());
+                    boost = levelResult.boost;
+                    levelStep = 3;
+                    audio.playSfx(levelResult.verdict == AutoLevel::Good ? Sfx::Streak : Sfx::Toggle);
+                }
+                if ((secondary || key(SDL_SCANCODE_TAB)) && mic.active() && !measuring) {
+                    levelQuiet.clear(), levelSung.clear();
+                    levelStep = 1, levelStepAt = now();
+                    audio.playSfx(Sfx::Select, .7f);
+                } else if ((left || right) && !measuring) {
+                    boost = clampBoost(boost + (right ? micBoostStep : -micBoostStep));
+                    levelStep = 0;
+                    audio.playSfx(Sfx::Toggle, .8f);
+                } else if ((up || down) && !measuring) {
+                    settings.micSensitivity = std::clamp(settings.micSensitivity + (up ? 1 : -1), 0, 2);
+                    audio.playSfx(Sfx::Toggle, .8f);
+                } else if (back && measuring) {
+                    levelStep = 0; // stop measuring, keep the boost
+                    audio.playSfx(Sfx::Back);
+                } else if (back || (accept && !measuring)) {
+                    audio.playSfx(Sfx::Back);
+                    screen = micCheckReturn;
+                }
             } else if (screen == Screen::Calibrate) {
                 const double time = calibrationTime();
                 if (!calibration.done()) {
@@ -4143,6 +4673,16 @@ int main(int argc, char **argv) {
                         audio.stop();
                         audio.playSfx(Sfx::Back);
                         screen = Screen::Settings;
+                    } else if (calibratingMic) {
+                        // The mic's taps are claps it hears, timed as a song would time
+                        // them. (A file feeding the mic on desktop keeps to the clicks.)
+                        mic.align(time);
+                        for (const auto &f : micFrames)
+                            if (f.onset && !calibration.done() && calibration.tap(micTime(f.time, time, false)) &&
+                                calibration.done()) {
+                                audio.stop();
+                                audio.playSfx(Sfx::Streak);
+                            }
                     } else if (rising || up || down || press(1) || key(SDL_SCANCODE_SPACE)) {
                         calibration.tap(pressTime(time));
                         if (calibration.done()) {
@@ -4151,13 +4691,14 @@ int main(int argc, char **argv) {
                         }
                     }
                 } else if (accept) {
-                    (calibratingVideo ? settings.videoMs : settings.audioMs) = calibrationResult();
+                    (calibratingVideo ? settings.videoMs : calibratingMic ? settings.micMs : settings.audioMs) =
+                        calibrationResult();
                     settings.save(config);
                     audio.playSfx(Sfx::Select);
                     screen = Screen::Settings;
                 } else if (secondary || key(SDL_SCANCODE_R)) {
                     audio.playSfx(Sfx::Select, .7f);
-                    startCalibration(calibratingVideo);
+                    startCalibration(calibratingVideo, calibratingMic);
                 } else if (back) {
                     audio.playSfx(Sfx::Back);
                     screen = Screen::Settings;
@@ -4329,6 +4870,7 @@ int main(int argc, char **argv) {
                             throw std::runtime_error(tr("This song has no guitar part"));
                         song = std::move(l.song);
                         trackIndex = size_t(t);
+                        singPart = -1; // careers and rivals are played on guitar
                         longestSustain = 0;
                         for (const auto &track : song->tracks)
                             for (const auto &note : track.notes)
@@ -4600,12 +5142,12 @@ int main(int argc, char **argv) {
                 wall(ui, ink::crt);
                 text(58, 24, tr("PRACTICE"), stencil(60, ink::chrome, {116, 122, 138, 255}));
                 {
-                    const auto &track = song->tracks[trackIndex];
+                    const bool sung = singPart >= 0 || trackIndex >= song->tracks.size();
+                    const std::string part = sung ? vocalPartName(singPart) : song->tracks[trackIndex].instrument;
+                    const int difficulty = sung ? singDifficulty : song->tracks[trackIndex].difficulty;
                     auto sub = marker(26, {198, 200, 212, 255}, -2);
                     sub.maxWidth = 760;
-                    text(72, 104,
-                         plainTitle(song->name) + "  /  " + tr(track.instrument) + " " + tr(difficultyName(track.difficulty)),
-                         sub);
+                    text(72, 104, plainTitle(song->name) + "  /  " + tr(part) + " " + tr(difficultyName(difficulty)), sub);
                 }
                 photo(albumArt, 250, 380, 250, -7 + hash01(uint32_t(selected) * 977) * 5);
                 burnedCd(372, 350, 142, ui);
@@ -4689,13 +5231,16 @@ int main(int argc, char **argv) {
                 };
                 const char *const *letters = difficultyLetters();
                 if (askingPart) {
+                    // A song with more parts than the plate holds (guitars, keys,
+                    // vocals and three harmonies) scrolls.
                     const float spacing = parts.size() > 4 ? 88 : 100;
-                    for (int i = 0; i < int(parts.size()); ++i) {
-                        const float cy = 214 + i * spacing;
+                    partScroll.follow(partRow, int(parts.size()), ScrollList::fit(214, spacing, 40, 622));
+                    for (int i = partScroll.first; i < partScroll.last; ++i) {
+                        const float cy = 214 + float(i - partScroll.first) * spacing;
                         const bool on = i == partRow;
                         row(cy, on, true, tr(parts[size_t(i)]), i);
                         for (int d = 0; d < 4; ++d) {
-                            const bool has = findTrack(*song, parts[size_t(i)], d) >= 0;
+                            const bool has = charted(*song, parts[size_t(i)], d);
                             const float lx = 1044 + d * 36;
                             disc(lx, cy, 14, 14, has ? SDL_Color{255, 196, 40, 255} : SDL_Color{40, 40, 48, 255},
                                  has ? SDL_Color{160, 96, 10, 255} : SDL_Color{26, 26, 32, 255}, 20);
@@ -4704,11 +5249,13 @@ int main(int argc, char **argv) {
                             text(lx, cy - 9, letters[d], l);
                         }
                     }
+                    scrollMarks(partScroll, 610, 600, 156, 624, ui);
                 } else {
+                    const int sung = vocalPart(selectedPart());
                     for (int d = 0; d < 4; ++d) {
                         const float cy = 222 + d * 108;
                         const int t = findTrack(*song, selectedPart(), d);
-                        const bool on = d == diffRow, live = t >= 0;
+                        const bool on = d == diffRow, live = charted(*song, selectedPart(), d);
                         row(cy, on, live, tr(difficultyName(d)), d);
                         for (int i = 0; i < 4; ++i)
                             star(1060 + i * 34, cy - (on ? 8 : 4), 13, float(i) * 7,
@@ -4720,8 +5267,10 @@ int main(int argc, char **argv) {
                                 bestLine(666, cy + 16, *best, on ? SDL_Color{50, 48, 56, 255} : ink::dim);
                         auto count = body(16, on ? SDL_Color{60, 58, 66, 255} : live ? ink::dim : ink::faint);
                         count.align = Align::Right;
-                        text(1150, cy + 12, live ? tr("{} notes", song->tracks[size_t(t)].notes.size())
-                                                 : std::string(tr("not charted")),
+                        text(1150, cy + 12,
+                             !live      ? std::string(tr("not charted"))
+                             : sung >= 0 ? tr("{} phrases", song->vocals[size_t(sung)].phrases.size())
+                                        : tr("{} notes", song->tracks[size_t(t)].notes.size()),
                              count);
                     }
                 }
@@ -4733,9 +5282,15 @@ int main(int argc, char **argv) {
                 }
                 if (!message.empty())
                     text(600, 640, message, marker(22, messageInk(), -1));
-                hints({{glyphAccept, tr(askingPart ? "SELECT" : "PLAY")},
-                       {glyphBack, tr("BACK")},
-                       {settings.wiiGuitar ? fretGlyph(3) : "X", tr(settings.noFail ? "NO FAIL: ON" : "NO FAIL: OFF")}});
+                if (!askingPart && vocalPart(selectedPart()) >= 0)
+                    hints({{glyphAccept, tr("PLAY")},
+                           {glyphBack, tr("BACK")},
+                           {settings.wiiGuitar ? fretGlyph(3) : "X", tr(settings.noFail ? "NO FAIL: ON" : "NO FAIL: OFF")},
+                           {glyphAlt, tr("MIC CHECK")}});
+                else
+                    hints({{glyphAccept, tr(askingPart ? "SELECT" : "PLAY")},
+                           {glyphBack, tr("BACK")},
+                           {settings.wiiGuitar ? fretGlyph(3) : "X", tr(settings.noFail ? "NO FAIL: ON" : "NO FAIL: OFF")}});
                 auto mode = body(16, ink::dim);
                 mode.align = Align::Right;
                 text(1222, 680, tr(settings.wiiGuitar ? "wii guitar mode" : settings.gamepad ? "press-to-hit mode" : "strum mode"),
@@ -5169,7 +5724,7 @@ int main(int argc, char **argv) {
                             const auto &part = songPartList[size_t(i)];
                             text(838, py, tr(part), stencil(22));
                             for (int d = 0; d < 4; ++d) {
-                                const bool has = findTrack(*song, part, d) >= 0;
+                                const bool has = charted(*song, part, d);
                                 const float lx = 1010 + d * 34;
                                 look::disc(lx + 12, py + 13, 14, 14, has ? SDL_Color{255, 196, 40, 255} : SDL_Color{40, 40, 48, 255},
                                      has ? SDL_Color{160, 96, 10, 255} : SDL_Color{26, 26, 32, 255}, 20);
@@ -5276,27 +5831,39 @@ int main(int argc, char **argv) {
                     }
                 };
                 std::string help;
+                // Rows end above the help line; a longer list scrolls.
+                constexpr float listTop = 170, listBottom = 562;
                 if (optionsPage < 0) {
-                    for (int i = 0; i <= int(optionPages.size()); ++i) {
-                        const bool back = i == int(optionPages.size());
-                        optionRow(196 + i * 54, i == optionsTop, tr(back ? "BACK" : optionPages[size_t(i)].first), "",
+                    const int count = int(optionPages.size()) + 1; // the pages, then Back
+                    optionsScroll.follow(optionsTop, count, ScrollList::fit(196, 54, 40, listBottom));
+                    for (int i = optionsScroll.first; i < optionsScroll.last; ++i) {
+                        const bool back = i == count - 1;
+                        optionRow(196 + float(i - optionsScroll.first) * 54, i == optionsTop,
+                                  tr(back ? "BACK" : optionPages[size_t(i)].first), "",
                                   back ? "" : tr(optionPages[size_t(i)].second), false);
                     }
+                    scrollMarks(optionsScroll, 80, 1120, listTop, listBottom, ui);
                     help = tr(optionsTop < int(optionPages.size()) ? "Options save when you leave this screen."
                                                                    : "Save and go back.");
                 } else {
                     const auto rows = optionRows(optionsPage, settings, confirmReset);
-                    // Controls has nine rows: they close up to stay above the help line.
-                    const float spacing = rows.size() > 8 ? 41 : rows.size() > 6 ? 50 : rows.size() > 5 ? 56 : 70;
+                    // Eight or nine rows (Controls has nine) close up to stay above the
+                    // help line; more than that scroll.
+                    const float spacing = rows.size() > 7 ? 41 : rows.size() > 6 ? 50 : rows.size() > 5 ? 56 : 70;
                     rowBand = std::min(50.0f, spacing);
                     const bool customizing = optionsPage == CustomizePage;
-                    for (int i = 0; i < int(rows.size()); ++i) {
+                    const float edge = customizing ? 700 : 1200;
+                    pageScroll.follow(settingRow, int(rows.size()),
+                                      ScrollList::fit(192, spacing, 15 + rowBand / 2, listBottom));
+                    for (int i = pageScroll.first; i < pageScroll.last; ++i) {
                         const auto &r = rows[size_t(i)];
                         const bool on = i == settingRow;
                         const bool waiting = r.id == Opt::Fret && remapping == r.fret;
-                        optionRow(192 + i * spacing, on, r.label, waiting ? tr("PRESS A BUTTON...") : r.value, r.note,
-                                  r.adjust, waiting ? "" : r.glyph, customizing ? 700 : 1200);
+                        optionRow(192 + float(i - pageScroll.first) * spacing, on, r.label,
+                                  waiting ? tr("PRESS A BUTTON...") : r.value, r.note, r.adjust, waiting ? "" : r.glyph,
+                                  edge);
                     }
+                    scrollMarks(pageScroll, 80, edge - 80, listTop, listBottom, ui);
                     if (customizing && !diagnostics) {
                         // Autoplay: frets go down as notes reach the line and stay
                         // down through sustains; the chart restarts every loop.
@@ -5580,6 +6147,8 @@ int main(int argc, char **argv) {
                         features.push_back(tr("open notes"));
                     if (c.tapNotes)
                         features.push_back(tr("tap notes"));
+                    if (c.vocals)
+                        features.push_back(tr("vocals"));
                     std::string featureLine;
                     for (const auto &f : features)
                         featureLine += (featureLine.empty() ? "" : "   ") + f;
@@ -5652,6 +6221,135 @@ int main(int argc, char **argv) {
                         items.push_back({settings.wiiGuitar ? fretGlyph(3) : "X", tr("CANCEL ALL")});
                     hints(items);
                 }
+            } else if (screen == Screen::MicCheck) {
+                wall(ui, ink::crt);
+                text(58, 24, tr("MIC CHECK"), stencil(60, ink::chrome, {116, 122, 138, 255}));
+                text(72, 104, mic.active() && mic.error().empty() ? tr("listening to: {}", tr(mic.name())) : micProblem(),
+                     marker(26, {198, 200, 212, 255}, -2));
+                plate(60, 150, 1160, 470);
+                if (!mic.warning().empty()) {
+                    auto w = body(16, ink::blood);
+                    w.maxWidth = 760;
+                    text(110, 164, tr(mic.warning()), w);
+                }
+                // Level: loudness on a -90 to 0 dBFS scale (boost included), with
+                // the voice gate marked, so a quiet mic or a noisy room is plain to see.
+                const float bx = 110, bw = 1060, by = 196, floorDb = -90;
+                auto dbX = [&](float db) { return bx + bw * std::clamp((db - floorDb) / -floorDb, 0.0f, 1.0f); };
+                const bool loudEnough = micLevel >= settings.micGate();
+                rect(bx, by, bw, 26, {24, 24, 30, 255});
+                rect(bx, by, dbX(micLevel) - bx, 26, loudEnough ? ink::acid : SDL_Color{120, 126, 142, 255});
+                rect(dbX(micPeak) - 2, by - 4, 4, 34, ink::white);
+                micPeak = std::max(micLevel, micPeak - .3f); // the peak marker sinks slowly
+                rect(dbX(settings.micGate()) - 1.5f, by - 10, 3, 46, ink::blood);
+                text(dbX(settings.micGate()) + 8, by + 32, tr("voice gate"), body(15, ink::blood));
+                text(bx, by + 32, "-90 dB", body(15, ink::faint));
+                {
+                    auto r = body(15, ink::faint);
+                    r.align = Align::Right;
+                    text(bx + bw, by + 32, "0 dB", r);
+                    char level[32];
+                    std::snprintf(level, sizeof level, "%.0f dB", double(micLevel));
+                    r = body(18, ink::dim);
+                    r.align = Align::Right;
+                    text(bx + bw, by - 30, level, r);
+                }
+                // The note heard, big, and the last few seconds of pitch on a
+                // little staff of Cs.
+                const bool heard = now() - micHeardAt < .3;
+                const int boost = settings.micBoost[size_t(mic.kind())];
+                if (levelStep > 0) {
+                    // Auto-level, step by step, where the note would show.
+                    rect(100, 262, 380, 284, {6, 6, 10, 225});
+                    text(122, 276, tr("AUTO-LEVEL"), stencil(26, ink::chrome, ink::steel));
+                    const float stepped = float(std::clamp((now() - levelStepAt) / 3.5, 0.0, 1.0));
+                    static const char *const steps[2] = {"Stay quiet", "Sing a long note"};
+                    for (int k = 0; k < 2; ++k) {
+                        const float y = 330 + float(k) * 62;
+                        const bool on = levelStep == k + 1, done = levelStep > k + 1;
+                        const SDL_Color c = on ? ink::acid : done ? ink::white : ink::faint;
+                        text(122, y, std::to_string(k + 1), stencil(26, c, mix(c, {0, 0, 0, 255}, .3f)));
+                        text(156, y + 2, tr(steps[k]), body(22, c));
+                        rect(156, y + 34, 300, 6, {40, 40, 48, 255});
+                        rect(156, y + 34, 300 * (done ? 1 : on ? stepped : 0), 6, c);
+                    }
+                    if (levelStep == 3) {
+                        static const char *const verdicts[] = {"LEVEL SET", "NOISY ROOM", "STILL QUIET", "NO VOICE HEARD"};
+                        const bool good = levelResult.verdict == AutoLevel::Good;
+                        text(122, 462, tr(verdicts[levelResult.verdict]), stencil(24, good ? ink::acid : ink::blood,
+                                                                                  good ? SDL_Color{80, 150, 30, 255} : ink::blood));
+                        text(122, 496, tr("Boost: {}", "+" + std::to_string(levelResult.boost) + " dB"), body(22, ink::white));
+                    }
+                } else {
+                    int octave = 0;
+                    const char *name = heard ? noteName(micPitch, octave) : nullptr;
+                    if (heard) {
+                        auto big = stencil(110, ink::acid, {80, 150, 30, 255});
+                        big.align = Align::Center;
+                        text(280, 290, std::string(name) + std::to_string(octave), big);
+                    }
+                    auto hz = body(20, ink::dim);
+                    hz.align = Align::Center;
+                    char line[48];
+                    std::snprintf(line, sizeof line, "%.0f Hz", heard ? hzFromMidi(micPitch) : 0.0);
+                    text(280, 420, heard ? std::string(line) : std::string(tr("sing a note")), hz);
+                    if (now() - micOnsetAt < .4) {
+                        auto clap = stencil(40, ink::white, ink::power);
+                        clap.align = Align::Center, clap.glow = alpha(ink::power, .7f);
+                        text(280, 470, tr("CLAP!"), clap);
+                    }
+                }
+                const float gx = 500, gw = 680, gy = 286, gh = 250;
+                rect(gx, gy, gw, gh, {6, 6, 10, 220});
+                const float lowP = 36, highP = 84; // C2 to C6
+                auto gY = [&](float p) { return gy + gh - (std::clamp(p, lowP, highP) - lowP) / (highP - lowP) * gh; };
+                for (int c = 36; c <= 84; c += 12) {
+                    rect(gx, gY(float(c)), gw, 1, {150, 160, 190, 40});
+                    text(gx + 6, gY(float(c)) + (c == 84 ? 4 : -18), "C" + std::to_string(c / 12 - 1), body(13, ink::faint));
+                }
+                {
+                    const double span = 4, t1 = now();
+                    float px = -1, py = 0;
+                    double pt = 0;
+                    for (size_t k = 0; k < micTrail.count; ++k) {
+                        const auto &[t, p] = micTrail.points[(micTrail.next + PitchTrail::capacity - micTrail.count + k) %
+                                                             PitchTrail::capacity];
+                        if (t < t1 - span || p < 0) {
+                            px = -1;
+                            continue;
+                        }
+                        const float x = gx + gw - float((t1 - t) / span) * gw, y = gY(p);
+                        if (px >= 0 && t - pt < .05)
+                            thickLine(px, py, x, y, 3, ink::acid);
+                        px = x, py = y, pt = t;
+                    }
+                }
+                {
+                    static const char *const sensitivity[] = {"LOW", "NORMAL", "HIGH"};
+                    auto info = body(18, ink::dim);
+                    text(110, 556, tr("Boost: {}", "+" + std::to_string(boost) + " dB") + "     " +
+                                       tr("Sensitivity: {}", tr(sensitivity[settings.micSensitivity])) + "     " +
+                                       tr("Mic delay: {} ms", int(settings.micMs)),
+                         info);
+                    // What to do now: the steps of auto-level, what it found, or how to read the screen.
+                    static const char *const verdictHelp[] = {
+                        "Your singing now sits well above the voice gate, and the quiet room below it.",
+                        "The room is almost as loud as your singing: sing closer to the mic, or somewhere quieter.",
+                        "Still quiet at the most boost the room allows: sing closer, or turn the mic up if it can.",
+                        "No singing was heard, so the boost is unchanged. Press Y and sing when it asks."};
+                    const char *line = levelStep == 1   ? "Stay quiet for three seconds: auto-level is listening to the room."
+                                       : levelStep == 2 ? "Now sing a long note, as loud as you would in a song."
+                                       : levelStep == 3 ? verdictHelp[levelResult.verdict]
+                                                        : "Sing or talk: the bar should pass the gate and the note follow "
+                                                          "your voice. Y sets the boost for you.";
+                    auto help = body(17, levelStep == 3 && levelResult.verdict != AutoLevel::Good ? ink::blood : ink::faint);
+                    help.maxWidth = 1060;
+                    text(110, 586, tr(line), help);
+                }
+                if (levelStep == 1 || levelStep == 2)
+                    hints({{glyphBack, tr("STOP")}});
+                else
+                    hints({{"<>", tr("BOOST")}, {"^v", tr("SENSITIVITY")}, {glyphAlt, tr("AUTO-LEVEL")}, {glyphBack, tr("BACK")}});
             } else if (screen == Screen::Calibrate) {
                 const double time = calibrationTime();
                 const bool done = calibration.done();
@@ -5659,7 +6357,8 @@ int main(int argc, char **argv) {
                 if (calibratingVideo && !done)
                     highway(calibrationSong, *calibrationSession, settings, time - settings.videoMs / 1000, frets, ui);
                 text(46, 24, tr("CALIBRATE"), stencil(56, ink::chrome, {116, 122, 138, 255}));
-                text(52, 92, tr(calibratingVideo ? "visual offset" : "audio offset"), marker(24, {198, 200, 212, 255}, -3));
+                text(52, 92, tr(calibratingVideo ? "visual offset" : calibratingMic ? "mic delay" : "audio offset"),
+                     marker(24, {198, 200, 212, 255}, -3));
                 // Taps panel, where the score plate sits in a song.
                 plate(38, 158, 252, 330);
                 text(64, 184, tr("TAPS"), stencil(22, ink::steel, {80, 84, 96, 255}));
@@ -5689,7 +6388,15 @@ int main(int argc, char **argv) {
                     text(64, 400, tr("median {} ms", median), body(20, ink::dim));
                 }
                 if (!done) {
-                    if (!calibratingVideo) {
+                    if (calibratingMic) {
+                        auto big = stencil(64);
+                        big.align = Align::Center;
+                        text(700, 280, tr(time < calibration.warmup ? "LISTEN" : "CLAP"), big);
+                        auto hint = body(22, ink::dim);
+                        hint.align = Align::Center;
+                        text(700, 370, tr("Clap or tap the mic on every click."), hint);
+                        text(700, 402, mic.active() ? tr("listening to: {}", tr(mic.name())) : micProblem(), hint);
+                    } else if (!calibratingVideo) {
                         // Nothing on screen moves with the beat: the ears alone set the taps.
                         auto big = stencil(64);
                         big.align = Align::Center;
@@ -5705,14 +6412,18 @@ int main(int argc, char **argv) {
                         text(1100, 280, tr("Tap as each note"), hint);
                         text(1100, 306, tr("crosses the line."), hint);
                     }
-                    button(58, 676, "-", tr("CANCEL"));
+                    if (calibratingMic)
+                        hintButton(58, 676, glyphBack, tr("CANCEL"));
+                    else
+                        button(58, 676, "-", tr("CANCEL"));
                 } else {
                     rect(0, 0, W, H, {5, 5, 8, 150});
                     plate(390, 190, 620, 330);
                     auto head = stencil(40);
                     head.align = Align::Center;
-                    text(700, 214, tr(calibratingVideo ? "VISUAL OFFSET" : "AUDIO / INPUT OFFSET"), head);
-                    const double was = calibratingVideo ? settings.videoMs : settings.audioMs;
+                    text(700, 214, tr(calibratingVideo ? "VISUAL OFFSET" : calibratingMic ? "MIC DELAY" : "AUDIO / INPUT OFFSET"),
+                         head);
+                    const double was = calibratingVideo ? settings.videoMs : calibratingMic ? settings.micMs : settings.audioMs;
                     auto value = stencil(72, ink::acid, mix(ink::acid, SDL_Color{20, 40, 10, 255}, .5f));
                     value.align = Align::Center;
                     text(700, 280, std::to_string(int(calibrationResult())) + " ms", value);
@@ -5760,6 +6471,25 @@ int main(int argc, char **argv) {
                         return s;
                     }());
                 }
+                if (multiMode != MultiMode::Battle && (hasVocals(*song) || hasHarmonies(*song))) {
+                    // The microphone seat: whoever sings needs no pad, so any
+                    // player sets it up from theirs.
+                    const bool on = micSeat >= 0;
+                    rect(640, 94, 584, 58, {0, 0, 0, on ? Uint8(150) : Uint8(90)});
+                    if (on)
+                        glow(668, 123, 40, 40, alpha(ink::acid, .8f));
+                    look::disc(668, 123, 7, 7, on ? ink::acid : SDL_Color{44, 46, 54, 255},
+                               on ? mix(ink::acid, SDL_Color{0, 0, 0, 255}, .45f) : SDL_Color{26, 26, 32, 255});
+                    text(690, 101, tr("MICROPHONE"), stencil(24, on ? ink::chrome : ink::dim, on ? ink::steel : ink::faint));
+                    auto v = marker(24, on ? ink::acid : ink::dim, -1);
+                    v.align = Align::Right;
+                    text(1210, 97, on ? std::string(tr(vocalPartName(micSeat))) + "  " + tr(difficultyName(micSeatDiff))
+                                      : std::string(tr("nobody sings")),
+                         v);
+                    auto how = body(15, ink::faint);
+                    how.align = Align::Right;
+                    text(1210, 128, tr(on ? "Y: what to sing   X: difficulty" : "Y: add a singer on the mic"), how);
+                }
                 for (size_t p = 0; p < seats.size(); ++p) {
                     // Tall enough that the fifth row (hand) clears the plate's bottom screws.
                     const float x = 64 + float(p % 2) * 600, y = 176 + float(p / 2) * 222;
@@ -5806,7 +6536,7 @@ int main(int argc, char **argv) {
                     }
                 }
                 {
-                    size_t ready = 0;
+                    size_t ready = micSeat >= 0 && multiMode != MultiMode::Battle ? 1 : 0;
                     for (auto &s : seats)
                         if (s.joined)
                             ++ready;
@@ -5823,6 +6553,10 @@ int main(int argc, char **argv) {
                 // resume, so everyone can see what is about to arrive.
                 const double time = screen == Screen::Playing ? songTime() : frozen;
                 const size_t n = multi->size();
+                // A singer's lane takes a band across the top of the screen,
+                // and the boards move down under it.
+                const bool sings = !multi->singers.empty();
+                const float laneBand = sings ? 182 : 0;
                 // The wall is the room everyone is in, so it is drawn once behind
                 // every pane rather than once per pane, where the seams would show.
                 // A band (or a battle) plays on a stage instead: the venue, the
@@ -5838,6 +6572,8 @@ int main(int argc, char **argv) {
                         cues.hits += p.hits, cues.misses += p.misses, cues.power = cues.power || p.powerActive;
                         best = std::max(best, p.multiplier());
                     }
+                    for (const auto &sg : multi->singers)
+                        cues.power = cues.power || sg.powerActive, best = std::max(best, sg.multiplier());
                     cues.multiplier = best, cues.meter = multi->bandMeter(), cues.meterRed = Session::meterRed;
                     cues.failed = multi->bandFailed;
                     cues.venue = careerRun && careerTier < career.tiers.size() ? career.tiers[careerTier].venue
@@ -5870,7 +6606,7 @@ int main(int argc, char **argv) {
                 for (size_t i = 0; i < (stageOnly ? 0 : n); ++i) {
                     const auto &p = (*multi)[i];
                     const auto &seat = seats[i < lobbySeats.size() ? lobbySeats[i] : i];
-                    look::setViewport(i, n);
+                    look::setViewport(i, n, laneBand);
                     look::setPalette(size_t(seat.palette)); // prepared when the song started
                     looks.highway = seat.highway;
                     // An attack bends this player's board: mirrored, or the notes rushing in.
@@ -5998,10 +6734,10 @@ int main(int argc, char **argv) {
                 if (!stageOnly) {
                     const SDL_Color seam{20, 20, 24, 235};
                     if (n == 2)
-                        rect(W / 2 - 2, 0, 4, H, seam);
+                        rect(W / 2 - 2, laneBand, 4, H - laneBand, seam);
                     else if (n > 2) {
-                        rect(W / 2 - 2, 0, 4, H, seam);
-                        rect(0, H / 2 - 2, W, 4, seam);
+                        rect(W / 2 - 2, laneBand, 4, H - laneBand, seam);
+                        rect(0, laneBand + (H - laneBand) / 2 - 2, W, 4, seam);
                     }
                 }
                 // The song is the one thing everyone shares, so it is named once
@@ -6010,7 +6746,49 @@ int main(int argc, char **argv) {
                 // the empty band above the panes, and with four it rides over
                 // the top of the boards, which is why the per-player columns
                 // start below it.
-                if (screen == Screen::Playing || screen == Screen::Countdown) {
+                if (sings && !stageOnly) {
+                    // The singer: their lane across the top, with a compact HUD at
+                    // its left end, the same read-outs as a board's.
+                    const auto &sg = multi->singers.front();
+                    const int sungPart = int(sg.part - song->vocals.data());
+                    const VocalSinger view{&sg, sungPart, ink::acid, &singerTrail};
+                    // The lane first: notes just past the line run on under the HUD.
+                    vocalLane.draw(160, 4, W - 160, 118, 58, time - settings.videoMs / 1000, ui, &view, 1);
+                    rect(0, 0, 160, laneBand - 2, {6, 6, 10, 228});
+                    text(12, 10, tr("MIC"), stencil(24, ink::chrome, ink::steel));
+                    {
+                        auto pn = body(14, ink::dim);
+                        pn.maxWidth = 100;
+                        text(12, 38, tr(vocalPartName(sungPart)), pn);
+                        const std::string value = std::to_string(int(sg.score));
+                        text(12, 58, value, stencil(fitSize(value, stencil(30), 104)));
+                    }
+                    sticker(132, 30, 18, 9, sg.powerActive ? ink::power : ink::blood, "x" + std::to_string(sg.multiplier()));
+                    text(12, 96, tr("{} streak", sg.streak), marker(18, sg.streak ? ink::acid : ink::dim, -3));
+                    // While a clap would deploy overdrive, the gauge lights up and says so.
+                    if (sg.canDeploy(time - settings.videoMs / 1000)) {
+                        clapCue(12, 144, 100, 9, ui, false);
+                        text(12, 114, tr("CLAP!"), marker(22, ink::power, -3));
+                    } else
+                        text(12, 120, tr("{}% on pitch", sg.pitched > 0 ? int(sg.onPitch * 100 / sg.pitched) : 0), body(13, ink::faint));
+                    ledMeter(12, 144, 100, 9, 8, float(sg.power), sg.powerActive, ui);
+                    rockMeter(132, 62, 12, 94, float(sg.meter), ui, sg.inRed());
+                    text(12, 160, timeText(audio.position()) + " / " + timeText(audio.duration()), body(13, ink::faint));
+                    if (multi->isOut(n)) {
+                        rect(0, 0, W, laneBand, {0, 0, 0, 170});
+                        auto o = stencil(70, {255, 90, 80, 255}, {120, 10, 10, 255});
+                        o.align = Align::Center, o.glow = alpha(ink::blood, .8f);
+                        text(640, 40, tr("OUT"), o);
+                    }
+                    if (calloutAt > 0 && ui - calloutAt < 1.4) {
+                        const float t = float((ui - calloutAt) / 1.4);
+                        auto c = stencil(44, ink::acid, {255, 210, 40, 255});
+                        c.align = Align::Center, c.glow = alpha(ink::acid, .7f * (1 - t));
+                        c.top = alpha(c.top, std::min(1.0f, (1 - t) * 3)), c.bottom = alpha(c.bottom, std::min(1.0f, (1 - t) * 3));
+                        text(760, 30 - 20 * t, callout, c);
+                    }
+                }
+                if (!sings && (screen == Screen::Playing || screen == Screen::Countdown)) {
                     rect(0, 0, W, 78, {8, 8, 11, 170});
                     tape(250, 40, 440, 54, -1.5f);
                     {
@@ -6129,49 +6907,64 @@ int main(int argc, char **argv) {
                     if (screen == Screen::Results && stageOnly) {
                         // The stage stays in view: the band in a row along the bottom.
                         rect(0, 520, W, 130, {5, 5, 8, 200});
-                        const float colW = float(W) / float(n);
-                        for (size_t i = 0; i < n; ++i) {
-                            const auto &p = (*multi)[i];
+                        const size_t members = multi->members();
+                        const float colW = float(W) / float(members);
+                        for (size_t i = 0; i < members; ++i) {
                             const float cx = colW * (float(i) + .5f);
                             const size_t seat = i < lobbySeats.size() ? lobbySeats[i] : i;
                             auto who = stencil(28, ink::white, ink::dim);
-                            who.align = Align::Center;
-                            text(cx, 532, tr("PLAYER {}", seat + 1) + "  " + tr(p.track->instrument), who);
+                            who.align = Align::Center, who.maxWidth = colW - 10;
+                            text(cx, 532, i < n ? tr("PLAYER {}", seat + 1) + "  " + tr((*multi)[i].track->instrument)
+                                                : std::string(tr("MIC")), who);
                             auto sc = stencil(34);
                             sc.align = Align::Center;
-                            text(cx, 568, grouped(int(p.score)), sc);
+                            text(cx, 568, grouped(int(i < n ? (*multi)[i].score : multi->singers[i - n].score)), sc);
+                            const int rowStars = i < n ? seatStars[i] : singerStars;
                             for (int k = 0; k < 5; ++k)
                                 star(cx - 60 + k * 30, 626, 10, 0,
-                                     k < seatStars[i] ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255}, {18, 18, 22, 255});
+                                     k < rowStars ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255}, {18, 18, 22, 255});
                         }
                     } else if (screen == Screen::Results) {
                         const auto board = multi->standings();
+                        // Five rows (four boards and a singer) close up to stay above the note.
+                        const float first = multiMode == MultiMode::Versus ? 168 : 232;
+                        const float spacing = std::min(multiMode == MultiMode::Versus ? 104.0f : 98.0f,
+                                                       (650 - first) / float(std::max<size_t>(1, board.size())));
                         for (size_t r = 0; r < board.size(); ++r) {
                             const auto &row = board[r];
-                            const float y = multiMode == MultiMode::Versus ? 168 + float(r) * 104 : 232 + float(r) * 98;
+                            const float y = first + float(r) * spacing;
                             const bool winner = row.rank == 1;
-                            tape(640, y + 42, 1020, 92, r % 2 ? .6f : -.6f, winner ? 1.f : .82f);
+                            tape(640, y + 42, 1020, std::min(92.0f, spacing - 6), r % 2 ? .6f : -.6f, winner ? 1.f : .82f);
                             auto place = stencil(58, winner ? SDL_Color{255, 214, 84, 255} : ink::chrome,
                                                  winner ? SDL_Color{190, 140, 20, 255} : ink::steel);
                             text(170, y + 8, std::to_string(row.rank), place);
+                            // The singer's row: the mic, their part, phrase streak and share of phrases filled.
+                            const bool singerRow = row.player >= n;
+                            const VocalSession *sg = singerRow ? &multi->singers[row.player - n] : nullptr;
+                            const Session *player = singerRow ? nullptr : &(*multi)[row.player];
                             const size_t seat = row.player < lobbySeats.size() ? lobbySeats[row.player] : row.player;
-                            text(240, y + 16, tr("PLAYER {}", seat + 1), stencil(34, ink::white, ink::dim));
-                            const auto &p = (*multi)[row.player];
-                            text(240, y + 58, std::string(tr(p.track->instrument)) + "  /  " + tr(difficultyName(p.track->difficulty)),
+                            text(240, y + 16, singerRow ? std::string(tr("MIC")) : tr("PLAYER {}", seat + 1),
+                                 stencil(34, ink::white, ink::dim));
+                            text(240, y + 58,
+                                 singerRow ? std::string(tr(vocalPartName(int(sg->part - song->vocals.data())))) + "  /  " +
+                                                 tr(difficultyName(sg->difficulty))
+                                           : std::string(tr(player->track->instrument)) + "  /  " +
+                                                 tr(difficultyName(player->track->difficulty)),
                                  body(18, ink::faint));
                             auto value = stencil(46);
                             value.align = Align::Right;
                             text(900, y + 18, grouped(int(row.score)), value);
                             auto detail = body(19, ink::dim);
                             detail.align = Align::Right;
-                            text(1100, y + 14, tr("{}% hit", int(row.accuracy * 100)), detail);
+                            text(1100, y + 14, tr(singerRow ? "{}% sung" : "{}% hit", int(row.accuracy * 100)), detail);
                             text(1100, y + 44, tr("{} streak", row.maxCombo), detail);
-                            if (row.fullCombo && p.hits > 0)
+                            if (row.fullCombo && (singerRow || player->hits > 0))
                                 sticker(1178, y + 42, 32, -10, {255, 196, 40, 255}, "FC");
+                            const int rowStars = singerRow ? singerStars : seatStars[row.player];
                             if (multiMode == MultiMode::Band || multiMode == MultiMode::BandDuel)
                                 for (int k = 0; k < 5; ++k)
                                     star(560 + k * 28, y + 74, 10, 0,
-                                         k < seatStars[row.player] ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255},
+                                         k < rowStars ? SDL_Color{255, 196, 40, 255} : SDL_Color{55, 55, 64, 255},
                                          {18, 18, 22, 255});
                         }
                     }
@@ -6187,6 +6980,246 @@ int main(int argc, char **argv) {
                 }
                 if (!message.empty())
                     text(60, H - 28, message, marker(22, messageInk(), -1));
+            } else if (vocal && song) {
+                // Vocals in single player: the lane across the top, the lyrics
+                // under it, and the HUD beside the stage, where a guitar's
+                // board would be.
+                const double time = screen == Screen::Playing ? songTime() : frozen;
+                const double drawn = time - settings.videoMs / 1000;
+                if (settings.stage && !video.active()) {
+                    stage::Cues cues;
+                    cues.time = time;
+                    cues.beat = song->tickAt(time) / song->resolution;
+                    cues.combo = vocal->streak * 10, cues.multiplier = vocal->multiplier();
+                    cues.hits = vocal->rated() - vocal->ratings[0] - vocal->ratings[1];
+                    cues.misses = vocal->ratings[0] + vocal->ratings[1];
+                    cues.power = vocal->powerActive, cues.failed = vocal->failed;
+                    cues.meter = vocal->meter, cues.meterRed = Session::meterRed;
+                    dress(cues, nullptr);
+                    stage::draw(cues);
+                } else {
+                    wall(ui, vocal->powerActive ? ink::power : ink::crt);
+                    backdrop(drawn);
+                }
+                const VocalSinger singer{vocal.get(), singPart, ink::acid, &singerTrail};
+                vocalLane.draw(0, 84, W, 176, 84, drawn, ui, &singer, 1);
+                tape(214, 42, 360, 48, -1.5f);
+                {
+                    auto s = marker(23, ink::marker, -1.5f);
+                    s.align = Align::Center, s.maxWidth = 310;
+                    text(214, 27, plainTitle(song->name), s);
+                    auto by = body(15, ink::dim);
+                    by.maxWidth = 480;
+                    text(414, 34, song->artist + "  /  " + tr(vocalPartName(singPart)) + " " + tr(difficultyName(singDifficulty)),
+                         by);
+                    auto t = body(19, ink::dim);
+                    t.align = Align::Right;
+                    text(1236, 24, timeText(audio.position()) + " / " + timeText(audio.duration()), t);
+                    const float progress = float(std::clamp(audio.position() / std::max(1.0, audio.duration()), 0.0, 1.0));
+                    rect(960, 58, 276, 3, {60, 62, 74, 255});
+                    rect(960, 58, 276 * progress, 3, ink::chrome);
+                    glow(960 + 276 * progress, 59, 26, 26, alpha(ink::blood, .9f));
+                }
+                // The guitar HUD's plates and gauges, below the lyrics.
+                plate(38, 396, 236, 214);
+                auto engrave = [](float y) {
+                    rect(62, y, 188, 1, {0, 0, 0, 150});
+                    rect(62, y + 1, 188, 1, {176, 180, 192, 42});
+                };
+                text(62, 418, tr("SCORE"), stencil(18, ink::dim, ink::faint));
+                {
+                    const std::string value = std::to_string(int(vocal->score));
+                    const float size = fitSize(value, stencil(54), 188);
+                    auto sc = stencil(size);
+                    if (vocal->powerActive)
+                        sc.glow = alpha(ink::power, .5f), sc.glowSpread = 1.2f;
+                    text(60, 438 + (54 - size) * .5f, value, sc);
+                }
+                engrave(506);
+                text(64, 516, tr("phrase streak"), marker(22, ink::dim, -3));
+                text(60, 538, std::to_string(vocal->streak), stencil(46, vocal->streak ? ink::acid : ink::faint,
+                                                                       vocal->streak ? SDL_Color{110, 190, 30, 255} : ink::faint));
+                {
+                    auto rate = body(18, ink::dim);
+                    rate.align = Align::Right;
+                    text(250, 556, tr("{}% on pitch", vocal->pitched > 0 ? int(vocal->onPitch * 100 / vocal->pitched) : 0), rate);
+                }
+                if (vocal->multiplier() >= 4)
+                    glow(1090, 450, 200, 200, alpha(vocal->powerActive ? ink::power : ink::blood, .45f));
+                sticker(1090, 450, 50, 9, vocal->powerActive ? ink::power : ink::blood, "x" + std::to_string(vocal->multiplier()));
+                text(990, 526, "STAR POWER", stencil(17, ink::dim, ink::faint));
+                // Overdrive to deploy: the gauge lights up while a clap would do it
+                // (as the lane says), and otherwise waits for the next gap.
+                const bool clap = vocal->canDeploy(drawn);
+                if (clap)
+                    clapCue(990, 552, 200, 18, ui, true);
+                ledMeter(990, 552, 200, 18, 12, float(vocal->power), vocal->powerActive, ui);
+                if (vocal->powerActive)
+                    text(990, 580, tr("BURNING"), marker(22, ink::power, -2));
+                else if (clap)
+                    text(990, 578, tr("CLAP!"), marker(26, ink::power, -2));
+                else if (vocal->power >= .5) {
+                    const std::string wait = tr("clap between phrases");
+                    text(990, 580, wait, marker(fitSize(wait, marker(22), 200), ink::dim, -3));
+                }
+                if (practiceMode) {
+                    plate(972, 622, 258, 90);
+                    text(992, 634, tr("PRACTICE"), stencil(18, ink::dim, ink::faint));
+                    text(992, 660,
+                         lastLoopPct < 0 ? tr("loop {}", practiceLoops + 1)
+                                         : tr("loop {}   last {}%", practiceLoops + 1, lastLoopPct),
+                         marker(22, ink::acid, -2));
+                } else {
+                    const bool danger = vocal->inRed() && !vocal->noFail;
+                    auto label = stencil(18, danger ? ink::blood : ink::dim, danger ? ink::blood : ink::faint);
+                    label.align = Align::Center;
+                    text(1227, 372, "ROCK", label);
+                    rockMeter(1214, 396, 26, 214, float(vocal->meter), ui, danger);
+                    if (vocal->noFail) {
+                        auto safe = marker(18, ink::acid, -4);
+                        safe.align = Align::Center;
+                        text(1222, 620, tr("no fail"), safe);
+                    } else if (danger && std::fmod(ui, .7) < .45) {
+                        auto warn = marker(20, ink::blood, -5);
+                        warn.align = Align::Center;
+                        text(1218, 620, tr("danger!"), warn);
+                    }
+                    if (danger)
+                        rect(0, 0, W, H, {200, 20, 20, Uint8(10 + 14 * (.5f + .5f * std::sin(float(ui) * 14)))});
+                }
+                if (vocal->powerActive) {
+                    const float pulse = .6f + .4f * std::sin(float(ui) * 6);
+                    glow(0, 460, 620, 900, alpha(ink::power, .3f * pulse));
+                    glow(W, 460, 620, 900, alpha(ink::power, .3f * pulse));
+                }
+                if (const float flash = decay(ui - powerFlashAt, .3); flash > 0)
+                    rect(0, 0, W, H, {210, 240, 255, Uint8(150 * flash)});
+                if (time < runStart) {
+                    const double left = runStart - time;
+                    const float beat = float(std::ceil(left) - left);
+                    const float pop = 1 + .35f * decay(1 - beat, .35);
+                    auto c = stencil(130 * pop, ink::chrome, {150, 40, 40, 255});
+                    c.align = Align::Center, c.glow = alpha(ink::blood, .85f), c.glowSpread = 1.25f;
+                    text(640, 380 - 130 * (pop - 1) * .5f, std::to_string(int(std::ceil(left))), c);
+                    auto ready = marker(30, {206, 208, 218, 255}, -3);
+                    ready.align = Align::Center;
+                    text(640, 540, tr("get ready"), ready);
+                }
+                if (calloutAt > 0 && ui - calloutAt < 1.4) {
+                    const float t = float((ui - calloutAt) / 1.4);
+                    const float pop = 1 + .45f * std::pow(1 - std::min(t * 4, 1.0f), 3.0f);
+                    auto c = stencil(52 * pop, ink::acid, {255, 210, 40, 255});
+                    c.align = Align::Center, c.glow = alpha(ink::acid, .7f * (1 - t)), c.glowSpread = 1.3f;
+                    c.top = alpha(c.top, std::min(1.0f, (1 - t) * 3)), c.bottom = alpha(c.bottom, std::min(1.0f, (1 - t) * 3));
+                    text(640, 420 - 30 * t, callout, c);
+                }
+                if (const float show = std::clamp(float(runStart + 12 - time) / 1.5f, 0.0f, 1.0f); show > 0)
+                    text(46, 686, tr("Plus pause    sing into the mic    clap between phrases for star power"),
+                         body(16, alpha(ink::dim, show)));
+                if (screen == Screen::Countdown) {
+                    rect(0, 0, W, H, {5, 5, 8, 120});
+                    const double left = std::max(0.0, 3 - (ui - countdownAt));
+                    const float beat = float(std::ceil(left) - left);
+                    const float pop = 1 + .35f * decay(beat, .35);
+                    auto c = stencil(150 * pop, ink::chrome, {150, 40, 40, 255});
+                    c.align = Align::Center, c.glow = alpha(ink::blood, .85f), c.glowSpread = 1.25f;
+                    text(640, 380 - 150 * (pop - 1) * .5f, std::to_string(std::max(1, int(std::ceil(left)))), c);
+                }
+                if (screen == Screen::Paused || screen == Screen::Results) {
+                    rect(0, 0, W, H, {5, 5, 8, 238});
+                    auto heading = stencil(96, ink::chrome, {116, 122, 138, 255});
+                    heading.align = Align::Center, heading.glow = alpha(ink::blood, .8f), heading.glowSpread = 1.2f;
+                    const bool failed = vocal->failed;
+                    text(640, 76, tr(screen == Screen::Paused ? "PAUSED" : failed ? "SONG FAILED" : "SONG COMPLETE"), heading);
+                    if (screen == Screen::Results) {
+                        const double accuracy = vocal->accuracy();
+                        const int stars = starsFor(accuracy, failed);
+                        glow(354, 306, 300, 300, alpha(failed ? ink::blood : ink::acid, .3f));
+                        auto rankStyle = stencil(190, failed ? SDL_Color{240, 90, 90, 255} : ink::chrome,
+                                                 failed ? SDL_Color{120, 20, 20, 255} : SDL_Color{116, 122, 138, 255});
+                        rankStyle.align = Align::Center;
+                        rankStyle.glow = alpha(failed ? ink::blood : ink::crt, .8f), rankStyle.glowSpread = 1.25f;
+                        text(354, 206, std::string(1, rankFor(accuracy, failed)), rankStyle);
+                        auto played = marker(24, {198, 200, 212, 255}, -2);
+                        played.align = Align::Center;
+                        text(354, 400, std::string(tr(vocalPartName(singPart))) + "  /  " + tr(difficultyName(singDifficulty)), played);
+                        if (!failed && newBest) {
+                            glow(1120, 240, 240, 120, alpha(ink::acid, .3f + .15f * std::sin(float(ui) * 6)));
+                            tape(1120, 240, 210, 56, 8);
+                            auto nb = marker(28, ink::blood, 8);
+                            nb.align = Align::Center;
+                            text(1120, 222, tr("NEW BEST!"), nb);
+                        }
+                        if (!failed && previousBest >= 0) {
+                            auto was = body(17, ink::dim);
+                            was.align = Align::Center;
+                            text(1120, 300, tr(newBest ? "was {}" : "best {}", grouped(newBest ? previousBest : std::max(previousBest, 0))),
+                                 was);
+                        }
+                        const std::string value = grouped(int(vocal->score));
+                        const float size = fitSize(value, stencil(84), 440);
+                        auto score = stencil(size);
+                        score.align = Align::Center;
+                        text(840, 200 + (84 - size) * .5f, value, score);
+                        auto scoreLabel = stencil(20, ink::dim, ink::faint);
+                        scoreLabel.align = Align::Center;
+                        text(840, 176, tr("FINAL SCORE"), scoreLabel);
+                        for (int i = 0; i < 5; ++i)
+                            star(700 + i * 70, 322, 28, (hash01(uint32_t(i) * 7) - .5f) * 16,
+                                 i < stars ? SDL_Color{255, 198, 44, 255} : SDL_Color{48, 48, 56, 255}, {14, 14, 18, 255});
+                        auto verdict = marker(40, failed ? ink::blood : ink::acid, -4);
+                        verdict.align = Align::Center;
+                        text(840, 362,
+                             tr(failed ? "the crowd is booing"
+                                       : accuracy >= .97 ? "flawless!" : accuracy >= .9 ? "shredded it" :
+                                         accuracy >= .8 ? "solid set" : accuracy >= .65 ? "not bad" : "keep practicing"),
+                             verdict);
+                        // The phrases by rating, the time on pitch and the streak.
+                        const auto &r = vocal->ratings;
+                        std::vector<std::pair<std::string, std::string>> stats = {
+                            {tr("awesome / strong / good"), std::to_string(r[5]) + " / " + std::to_string(r[4]) + " / " + std::to_string(r[3])},
+                            {tr("ok / messy / awful"), std::to_string(r[2]) + " / " + std::to_string(r[1]) + " / " + std::to_string(r[0])},
+                            {tr("on pitch"), vocal->pitched > 0 ? std::to_string(int(vocal->onPitch * 100 / vocal->pitched)) + "%"
+                                                                : std::string("-")},
+                            {tr("best phrase streak"), std::to_string(vocal->bestStreak)}};
+                        if (vocal->percussionTotal > 0)
+                            stats.push_back({tr("percussion"), std::to_string(vocal->percussionHit) + " / " +
+                                                                   std::to_string(vocal->percussionTotal)});
+                        const float step = stats.size() > 4 ? 46 : 56;
+                        for (size_t i = 0; i < stats.size(); ++i) {
+                            const float ty = 444 + float(i) * step, angle = (hash01(uint32_t(i) * 31) - .5f) * 3;
+                            tape(840, ty, 520, step - 6, angle);
+                            text(606, ty - 22, stats[i].first, marker(24, ink::marker, angle));
+                            auto v = marker(26, {40, 40, 46, 255}, angle);
+                            v.align = Align::Right, v.maxWidth = 330;
+                            text(1074, ty - 24, stats[i].second, v);
+                        }
+                    } else {
+                        tape(640, 250, 520, 60, -1.2f);
+                        auto line = marker(30, ink::marker, -1.2f);
+                        line.align = Align::Center, line.maxWidth = 440;
+                        text(640, 232, plainTitle(song->name), line);
+                        auto held = body(20, ink::dim);
+                        held.align = Align::Center;
+                        text(640, 312, tr("the amp is still humming"), held);
+                    }
+                    if (screen == Screen::Paused) {
+                        menu(640, 392, 62,
+                             {tr("RESUME"), tr(practiceMode ? "RESTART LOOP" : "RESTART"),
+                              tr(practiceMode ? "CHANGE SECTIONS" : "CHANGE DIFFICULTY"), tr("QUIT TO SONG LIST")},
+                             pauseRow, ui, 460, 32, {audio.error().empty(), true, true, true});
+                        hints({{glyphAccept, tr("SELECT")}, {glyphBack, tr("RESUME")}});
+                    } else {
+                        menu(354, 478, 62, {tr("CONTINUE"), tr("RETRY"), tr("CHANGE DIFFICULTY")}, resultRow, ui, 400, 30);
+                        if (ui - screenChangedAt >= resultsLockout)
+                            hints({{glyphAccept, tr("SELECT")}, {glyphBack, tr("CONTINUE")}});
+                    }
+                    if (!message.empty()) {
+                        auto m = marker(22, messageInk(), -1);
+                        m.align = Align::Center;
+                        text(640, 644, message, m);
+                    }
+                }
             } else if (session && song) {
                 double time = screen == Screen::Playing ? songTime() : frozen;
                 // The stage, unless the song's own video is playing in its place.
@@ -6805,8 +7838,22 @@ int main(int argc, char **argv) {
                                 seats[1].partRow = 1; // the bass, when the song has one
                             seats[size_t(p)].diffRow = nearestDifficulty(*song, lobbyParts[size_t(seats[size_t(p)].partRow)], 2);
                         }
-                        startMulti();
-                        if (!std::getenv("SWITCH_HERO_COUNTDOWN")) {
+                        // SWITCH_HERO_MIC=Vocals|Harmony 1..3 seats a singer (SWITCH_HERO_MIC_WAV
+                        // sings), SWITCH_HERO_AT=seconds starts there, SWITCH_HERO_LOBBY=1
+                        // stays in the lobby.
+                        if (const char *m = std::getenv("SWITCH_HERO_MIC"))
+                            micSeat = vocalPart(m), micSeatDiff = 2;
+                        if (!std::getenv("SWITCH_HERO_LOBBY"))
+                            startMulti();
+                        if (const char *at = std::getenv("SWITCH_HERO_AT"); at && multi) {
+                            const double from = std::atof(at);
+                            audio.loadAt(*song, from + song->offset, .5);
+                            for (auto &p : multi->players)
+                                p.startAt(from);
+                            for (auto &sg : multi->singers)
+                                sg.startAt(from);
+                        }
+                        if (!std::getenv("SWITCH_HERO_COUNTDOWN") && multi) {
                             audio.pause(false);
                             restartClock();
                             screen = Screen::Playing;
@@ -6865,6 +7912,76 @@ int main(int argc, char **argv) {
                 }
                 if (o == "duel" && session && frames > 0)
                     session->meter = .7;
+                if (o == "vocals" || o == "miccheck" || o == "vocaloptions" || o == "select") {
+                    // Vocals, for screenshots and play-throughs with a file as the mic
+                    // (SWITCH_HERO_MIC_WAV): SWITCH_HERO_OPEN=vocals, SWITCH_HERO_SONG=part
+                    // of a title, SWITCH_HERO_PART=Vocals|Harmony 1..3, SWITCH_HERO_DIFF=0..3,
+                    // SWITCH_HERO_AT=seconds into the song. The run's tallies are printed
+                    // when it ends; SWITCH_HERO_RESULT=1 takes the screenshot of the results. Frames run at about 60 a second, so the file feed
+                    // keeps pace with them. SWITCH_HERO_OPEN=miccheck opens the mic check (with
+                    // SWITCH_HERO_AUTOLEVEL=1 running auto-level, and SWITCH_HERO_MIC_WAV_GAIN=dB
+                    // making the file quieter), and with SWITCH_HERO_CALIBRATE=1 the mic calibration; vocaloptions opens the
+                    // options page SWITCH_HERO_PAGE (the Vocals page, or -1 for the list of
+                    // pages) on SWITCH_HERO_ROW; select opens SWITCH_HERO_SONG's instruments on
+                    // SWITCH_HERO_ROW.
+                    SDL_Delay(15);
+                    const int row = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 0;
+                    if (frames == 0 && o == "vocaloptions") {
+                        optionsReturn = Screen::Main;
+                        optionsPage = std::getenv("SWITCH_HERO_PAGE") ? std::atoi(std::getenv("SWITCH_HERO_PAGE")) : VocalsPage;
+                        (optionsPage < 0 ? optionsTop : settingRow) = row;
+                        screen = Screen::Settings;
+                    } else if (frames == 0 && o == "select") {
+                        const std::string want = std::getenv("SWITCH_HERO_SONG") ? std::getenv("SWITCH_HERO_SONG") : "";
+                        for (const auto &e : entries)
+                            if (!want.empty() && e.name.find(want) != std::string::npos)
+                                song = std::make_unique<Song>(loadSong(e.folder));
+                        if (song) {
+                            openSelect(true);
+                            selectStep = 0, partRow = std::clamp(row, 0, int(parts.size()) - 1);
+                        }
+                    } else if (frames == 0 && o == "miccheck" && std::getenv("SWITCH_HERO_CALIBRATE")) {
+                        startCalibration(false, true);
+                    } else if (frames == 0 && o == "miccheck") {
+                        micCheckReturn = Screen::Settings;
+                        screen = Screen::MicCheck;
+                    } else if (frames == 1 && o == "miccheck" && std::getenv("SWITCH_HERO_AUTOLEVEL")) {
+                        levelQuiet.clear(), levelSung.clear();
+                        levelStep = 1, levelStepAt = now();
+                    } else if (frames == 0) {
+                        const std::string want = std::getenv("SWITCH_HERO_SONG") ? std::getenv("SWITCH_HERO_SONG") : "";
+                        for (const auto &e : entries)
+                            if (!want.empty() && e.name.find(want) != std::string::npos)
+                                song = std::make_unique<Song>(loadSong(e.folder));
+                        if (song) {
+                            singPart = vocalPart(std::getenv("SWITCH_HERO_PART") ? std::getenv("SWITCH_HERO_PART") : "Vocals");
+                            singDifficulty = std::getenv("SWITCH_HERO_DIFF") ? std::atoi(std::getenv("SWITCH_HERO_DIFF")) : 3;
+                            start();
+                            if (const char *at = std::getenv("SWITCH_HERO_AT"); at && vocal) {
+                                const double from = std::atof(at);
+                                audio.loadAt(*song, from + song->offset, .5);
+                                newRun();
+                                vocal->startAt(from);
+                                runStart = from;
+                                audio.pause(false);
+                                restartClock();
+                            }
+                        }
+                    }
+                    static bool reported = false;
+                    if (reported && std::getenv("SWITCH_HERO_RESULT") && now() - screenChangedAt > 1.5) {
+                        screenshot(shot); // the results, once their buttons show
+                        running = false;
+                    }
+                    if (vocal && screen == Screen::Results && !reported) {
+                        reported = true;
+                        std::cout << "vocals: score " << int(vocal->score) << " accuracy " << vocal->accuracy()
+                                  << " on pitch " << (vocal->pitched > 0 ? vocal->onPitch / vocal->pitched : 0) << " ratings";
+                        for (int r : vocal->ratings)
+                            std::cout << ' ' << r;
+                        std::cout << " percussion " << vocal->percussionHit << "/" << vocal->percussionTotal << '\n';
+                    }
+                }
                 if (frames == 0 && o == "menu")
                     screen = Screen::Main, mainRow = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 1;
                 else if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
@@ -6889,7 +8006,11 @@ int main(int argc, char **argv) {
                     screen = o == "shop" ? Screen::Shop : Screen::Career;
                 }
                 const int at = std::getenv("SWITCH_HERO_FRAMES") ? std::atoi(std::getenv("SWITCH_HERO_FRAMES")) : 120;
-                if (++frames == at && !shot.empty()) {
+                // SWITCH_HERO_SECONDS takes the screenshot that long after the first
+                // frame instead, for screens that run on the clock (the mic check).
+                static const double opened = now();
+                const char *after = std::getenv("SWITCH_HERO_SECONDS");
+                if ((after ? (++frames, now() - opened >= std::atof(after)) : ++frames == at) && !shot.empty()) {
                     screenshot(shot);
                     running = false;
                 }
@@ -6928,6 +8049,7 @@ int main(int argc, char **argv) {
         if (virtualPad)
             SDL_JoystickClose(virtualPad);
         controller.close();
+        mic.close(); // before SDL_Quit, and before the console's audio input goes
         SDL_DestroyTexture(albumArt);
         if (previewTarget)
             SDL_DestroyTexture(previewTarget);

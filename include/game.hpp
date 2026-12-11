@@ -1,5 +1,6 @@
 #pragma once
 #include "song.hpp"
+#include "vocals.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -409,13 +410,21 @@ struct Session {
     double accuracy() const { return state.empty() ? 1 : double(hits) / double(state.size()); }
 };
 
+static_assert(VocalSession::meterRed == Session::meterRed, "a singer's meter goes red where a guitar's does");
+
 // Split-screen multiplayer: two to four players on one console, each with an
 // independent Session over the same song. Nothing is shared but the clock and
 // the audio, so a player's combo, star power and rock meter are entirely their
 // own and there is no cross-talk to reason about.
+//
+// A band can also have singers, on microphones rather than pads. They are
+// members like the players: the band meter, the band rules and the standings
+// count everyone. Members are numbered players first, then singers, so a
+// player's index is the same with or without a singer.
 struct MultiSession {
     static constexpr size_t maxPlayers = 4;
     std::vector<Session> players;
+    std::vector<VocalSession> singers;
     // Everyone plays to the end. Dropping a failed player would leave a dead
     // quarter of the screen for the rest of the song while the others play on,
     // so in multiplayer the rock meter is a score signal, not an eject button.
@@ -432,6 +441,16 @@ struct MultiSession {
     size_t size() const { return players.size(); }
     Session &operator[](size_t i) { return players[i]; }
     const Session &operator[](size_t i) const { return players[i]; }
+    void addSinger(const Song &song, int part, int difficulty) {
+        singers.emplace_back(song, song.vocals[size_t(part)], difficulty);
+        singers.back().noFail = true;
+    }
+    size_t members() const { return players.size() + singers.size(); }
+    double &meterOf(size_t k) { return k < players.size() ? players[k].meter : singers[k - players.size()].meter; }
+    double meterOf(size_t k) const { return k < players.size() ? players[k].meter : singers[k - players.size()].meter; }
+    bool powerOf(size_t k) const {
+        return k < players.size() ? players[k].powerActive : singers[k - players.size()].powerActive;
+    }
     // Band rules (the band career and battles): a player whose own meter runs
     // dry drops out, and their meter stays empty while they are out. With
     // `rescue`, star power deployed by anyone still in brings everyone who is
@@ -444,43 +463,45 @@ struct MultiSession {
     static constexpr double reviveMeter = .5, bandFloor = .1;
     double bandMeter() const {
         double sum = 0;
-        for (const auto &p : players)
-            sum += p.meter;
-        return players.empty() ? 0 : sum / double(players.size());
+        for (size_t k = 0; k < members(); ++k)
+            sum += meterOf(k);
+        return members() ? sum / double(members()) : 0;
     }
+    // `i` is a member index: a player's, or players.size() onward for singers.
     bool isOut(size_t i) const { return i < out.size() && out[i]; }
     size_t standing() const {
         size_t n = 0;
-        for (size_t i = 0; i < players.size(); ++i)
+        for (size_t i = 0; i < members(); ++i)
             n += !isOut(i);
         return n;
     }
     void outRules(double time, bool rescue) {
-        out.resize(players.size(), 0), wasPower.resize(players.size(), 0);
+        const size_t n = members();
+        out.resize(n, 0), wasPower.resize(n, 0);
         bool saving = false;
-        for (size_t i = 0; i < players.size(); ++i) {
-            if (rescue && !out[i] && players[i].powerActive && !wasPower[i])
+        for (size_t i = 0; i < n; ++i) {
+            if (rescue && !out[i] && powerOf(i) && !wasPower[i])
                 saving = true;
-            wasPower[i] = players[i].powerActive;
+            wasPower[i] = powerOf(i);
         }
-        for (size_t i = 0; i < players.size(); ++i)
-            if (!out[i] && players[i].meter <= 0)
+        for (size_t i = 0; i < n; ++i)
+            if (!out[i] && meterOf(i) <= 0)
                 out[i] = 1;
-        for (size_t i = 0; i < players.size(); ++i) {
+        for (size_t i = 0; i < n; ++i) {
             if (out[i] && saving)
-                out[i] = 0, players[i].meter = reviveMeter, savedAt = time;
+                out[i] = 0, meterOf(i) = reviveMeter, savedAt = time;
             if (out[i])
-                players[i].meter = 0;
+                meterOf(i) = 0;
         }
         if (band && (standing() == 0 || bandMeter() <= bandFloor))
             bandFailed = true;
     }
     // The song is over for everyone at once: it is one shared audio stream.
     bool complete(double time) const {
-        return !players.empty() && players.front().complete(time);
+        return !players.empty() ? players.front().complete(time) : !singers.empty() && singers.front().complete(time);
     }
     struct Standing {
-        size_t player = 0;
+        size_t player = 0; // a member index: players first, then singers
         int rank = 1; // 1-based; players tied on score share a rank
         double score = 0, accuracy = 1;
         int maxCombo = 0, misses = 0;
@@ -488,12 +509,19 @@ struct MultiSession {
     };
     // Final order, best score first. Ties share a rank and the next rank skips,
     // so two players tied for first are both 1st and the third is 3rd.
+    // A singer's accuracy is the share of their phrases filled, their streak
+    // is in phrases, and a full combo is no phrase rated under Good.
     std::vector<Standing> standings() const {
         std::vector<Standing> out;
-        out.reserve(players.size());
+        out.reserve(members());
         for (size_t i = 0; i < players.size(); ++i) {
             const auto &p = players[i];
             out.push_back({i, 1, p.score, p.accuracy(), p.maxCombo, p.misses, p.misses == 0});
+        }
+        for (size_t k = 0; k < singers.size(); ++k) {
+            const auto &s = singers[k];
+            const int under = s.ratings[0] + s.ratings[1] + s.ratings[2];
+            out.push_back({players.size() + k, 1, s.score, s.accuracy(), s.bestStreak, under, under == 0 && s.rated() > 0});
         }
         std::stable_sort(out.begin(), out.end(),
                          [](const Standing &a, const Standing &b) { return a.score > b.score; });

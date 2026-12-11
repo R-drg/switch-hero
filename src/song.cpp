@@ -1,4 +1,5 @@
 #include "song.hpp"
+#include "vocals.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -230,7 +231,14 @@ std::string cleanSyllable(const std::string &raw, bool &joinNext) {
     if (t == "+")
         return {}; // a pitch slide on the syllable before
     // Trailing "-" carries the word into the next syllable; "=" does too but
-    // shows a real hyphen. The rest are pitch and style markers to drop.
+    // shows a real hyphen. The rest are pitch and style markers to drop; they
+    // can follow the dash ("gui-#" is a spoken "gui" joined to what follows).
+    const auto marker = [](char c) { return c == '#' || c == '^' || c == '*' || c == '%' || c == '$' || c == '/' || c == '"'; };
+    size_t end = t.size();
+    while (end > 0 && marker(t[end - 1]))
+        --end;
+    if (end > 0 && (t[end - 1] == '-' || t[end - 1] == '='))
+        t.erase(end);
     if (!t.empty() && t.back() == '-')
         joinNext = true, t.pop_back();
     else if (!t.empty() && t.back() == '=')
@@ -572,6 +580,16 @@ static void parseMidi(Song &s, std::map<std::string, RawTrack> &tracks) {
                 if (n.pitch == 105 || n.pitch == 106)
                     phrases.push_back({n.start, n.end});
             buildLyrics(s, std::move(words), std::move(phrases));
+        }
+        // The sung parts: the lead and up to three harmonies.
+        static const std::map<std::string, int> sung = {
+            {"PART VOCALS", LeadVocals}, {"HARM1", Harmony1}, {"HARM2", Harmony2}, {"HARM3", Harmony3}};
+        if (auto it = sung.find(name); it != sung.end()) {
+            std::vector<MidiNote> pitched;
+            pitched.reserve(notes.size());
+            for (const auto &n : notes)
+                pitched.push_back({n.start, n.end, n.pitch});
+            readVocalPart(s.vocals[size_t(it->second)], pitched, texts);
             continue;
         }
         auto ni = names.find(name);
@@ -667,6 +685,7 @@ static void finish(Song &s, std::map<std::string, RawTrack> &raw) {
             syllable.time = s.seconds(syllable.tick);
     }
     std::stable_sort(s.sections.begin(), s.sections.end(), [](const Section &a, const Section &b) { return a.tick < b.tick; });
+    finishVocals(s);
     s.offset = s.metadata.count("delay")    ? decimal(s.metadata.at("delay")) / 1000
                : s.metadata.count("offset") ? decimal(s.metadata.at("offset"))
                                             : 0;
@@ -759,7 +778,8 @@ static void finish(Song &s, std::map<std::string, RawTrack> &raw) {
         }
         s.tracks.push_back(std::move(tr));
     }
-    if (s.tracks.empty())
+    // A chart with only vocals is still a song to sing.
+    if (s.tracks.empty() && !hasVocals(s) && !hasHarmonies(s))
         throw std::runtime_error("No supported five-fret tracks");
     std::sort(s.tracks.begin(), s.tracks.end(), [](const Track &a, const Track &b) {
         auto rank = [](const std::string &i) {

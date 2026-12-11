@@ -26,9 +26,10 @@ struct Chart {
     bool video = false;
     // The parts this game can play, in the order the song setup lists them.
     std::vector<Part> parts;
-    // Parts in the chart that are not five-fret, such as "Drums" and "Vocals".
+    // Parts in the chart this game cannot play, such as "Drums".
     std::vector<std::string> otherParts;
     bool solos = false, openNotes = false, tapNotes = false;
+    bool vocals = false; // sung with a microphone, when the chart has pitched vocals
 };
 struct Page {
     std::vector<Chart> charts;

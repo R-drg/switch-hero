@@ -1,4 +1,49 @@
 # Changelog
+## Unreleased
+
+### Vocals *(hardware)*
+- Sing PART VOCALS, or one of a song's three harmony parts, into a
+  microphone: the notes scroll across a lane at the top of the screen with
+  your pitch as an arrow, the words underneath, and every phrase rated
+  Awesome, Strong, Good, OK, Messy or Awful as it ends. Pitch is judged
+  without regard to the octave; talkies count the voice being there; slides,
+  percussion taps, overdrive phrases and range and lyric shifts follow the
+  chart. Difficulty sets how close a note must be and how much of each phrase
+  to sing. The numbers are in the README.
+- Harmonies: pick Harmony 1, 2 or 3 and the other two parts are drawn faded to
+  sing against.
+- Multiplayer has a microphone seat that any player sets up from their pad, so
+  the singer needs no controller. The vocal lane goes across the top and the
+  boards below it; the singer shares the band meter, the band rules, the
+  band's stars and the standings.
+- Options gain a Vocals page: a mic check (level, the note heard, claps), mic
+  calibration by clapping along to clicks, mic delay, mic sensitivity, the
+  microphone to use, and Original vocals, which turns a song's separate vocals
+  stem down while you sing (songs with the voice mixed in are unaffected).
+- USB microphones on the Switch, through the console's audio input service,
+  as well as a headset on the headphone jack: Options > Vocals > Microphone
+  is Auto (USB when one is plugged in), USB mic or Headset jack, and the mic
+  check names the input in use. Tested with one wireless USB microphone.
+- A boost for quiet microphones (0 to +36 dB, kept apart for USB and the
+  headset), and Auto-level on the mic check, which sets it from three
+  seconds of quiet and three of singing.
+- Star power on the mic deploys with a sharp, loud clap or tap right at the
+  mic (or a loud shout) between phrases; music leaking in from the speakers
+  and the end of the last word do not count. While a clap would deploy it,
+  the vocal lane shows CLAP! and the star power gauge lights up (the singer's
+  corner too, in multiplayer).
+- A chart with only vocals now loads, and the download screen lists vocals as
+  a part to sing.
+
+### Layout
+- Lists that outgrow their plates now scroll instead of running into the text
+  below them: the options pages and their categories (Back no longer covers the
+  help line), and the instrument list of a song with many parts (guitars, keys,
+  vocals and three harmonies). The cursor stays in view, an arrow with a count
+  marks the rows above or below, and short lists look as they did.
+- Lyrics: a syllable charted with its dash before a marker, as spoken words
+  often are (`gui-#`), now joins the next one instead of showing the dash.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the
