@@ -310,12 +310,20 @@ meter fills on the lane's left edge, and each phrase is rated as it ends.
   pad). It lasts 32 beats from full, as on guitar. While a clap would deploy
   it, the lane's edges light up, **CLAP!** pulses behind the now-line and the
   star power gauge glows (in the singer's corner too, in multiplayer): from
-  0.1 s after a phrase to 0.1 s before the next, but not in the second before
-  a percussion note or the 150 ms after one, where a clap is a tap.
-- **Claps** are attacks: a 10 ms stretch of sound above -40 dBFS and eight
-  times the recent average, measured on the full sound (much of a clap is
-  hiss above the band a voice is measured in, where it reads several dB
-  quieter). On a quiet microphone, soft claps may need some boost.
+  0.4 s after a phrase (so the end of its last word cannot deploy it) to
+  0.1 s before the next, but not in the second before a percussion note or
+  the 150 ms after one, where a clap is a tap.
+- **Claps** that deploy star power are sharp and loud, right at the mic: a
+  clap, a tap on the mic or a loud shout. Over 10 ms the sound must reach
+  -20 dBFS (measured on the full sound: much of a clap is hiss above the band
+  a voice is measured in) and jump at least 15 dB over the moment before it.
+  Music from the speakers does not count: with a song leaking into the mic
+  as loud as the singing, or even 5 dB louder, nothing deployed in testing
+  (one song, one microphone), while real claps always did. Much louder than
+  that and the drums start to count, so keep the mic away from the speakers
+  (in handheld mode, away from the console), or play the music through
+  headphones. Percussion notes are more forgiving: any attack over -40 dBFS
+  hits them.
 - **Stars** come from the share of each phrase's meter filled, weighted by
   phrase length, on the same thresholds as the instruments; the results screen
   adds the phrases by rating, the time on pitch, the best phrase streak and the
@@ -357,9 +365,9 @@ on the mic check or in Options. Run it once for each microphone.
 **Options -> Vocals** also has:
 
 - **Mic check:** a live level meter against the voice gate, the note it hears
-  (name and Hz), the last few seconds of pitch, a clap indicator and
-  Auto-level. Left/right change the boost, up/down the sensitivity, and Y
-  runs Auto-level. Try it before singing; **Y** opens it from the difficulty
+  (name and Hz), the last few seconds of pitch, a clap indicator (lit by
+  claps that would deploy star power) and Auto-level. Left/right change the
+  boost, up/down the sensitivity, and Y runs Auto-level. Try it before singing; **Y** opens it from the difficulty
   screen too.
 - **Boost** (USB mic boost and Headset boost on a Switch, Mic boost on
   desktop): see above.

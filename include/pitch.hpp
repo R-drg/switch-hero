@@ -21,6 +21,11 @@ struct PitchFrame {
     // How loud the attack was, dBFS, over the hop of raw input: a clap's
     // energy is mostly above the low-pass that `level` is measured after.
     float onsetLevel = -99;
+    // How far the attack rose over the sound just before it (the last tenth
+    // of a second or so, and never less than -70 dBFS), in dB: a clap at the
+    // mic towers over the music leaking in from a speaker; a drum in that
+    // music does not.
+    float onsetRise = 0;
 };
 // MIDI note number from a frequency, and back.
 float midiFromHz(double hz);
@@ -61,7 +66,7 @@ class PitchDetector {
     double hopEnergy = 0;
     size_t hopSamples = 0;
     double background = 0; // slow average of the hop energy, for onsets
-    double lastOnset = -1e9;
+    double lastOnset = -1e9, lastOnsetEnergy = 0;
     // Measured on a console's headset input: the noise floor sits near -67
     // dBFS and quiet singing near -47, so the default gate lies between.
     float gate = -55;
