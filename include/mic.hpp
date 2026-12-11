@@ -38,7 +38,7 @@ class Microphone {
     void close();
     bool active() const;
     // What is being listened to ("USB microphone", "headset jack", a device
-    // name), and the kind of input it is.
+    // name), and the kind of input it is, which has a boost of its own.
     std::string name() const;
     MicInput kind() const;
     // Why it is not listening, or stopped: a phrase to translate, and the
@@ -48,8 +48,10 @@ class Microphone {
     // Set when automatic could not open a USB microphone it found and opened
     // the headset jack instead: the phrase to show on the mic check.
     std::string warning() const;
-    // The detector's voice gate, dBFS.
+    // The detector's voice gate, dBFS, and the boost, in dB, applied to the
+    // samples before the detector hears them.
     void setGate(float dbfs);
+    void setBoost(int db);
     // Appends the frames detected since the last call, oldest first.
     void drain(std::vector<PitchFrame> &out);
     // Desktop's file feed only: the file's `seconds` mark is now. Called every

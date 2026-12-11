@@ -85,6 +85,8 @@ std::string timeText(double t) {
     return std::to_string(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + std::to_string(sec % 60);
 }
 uint64_t bit(int b) { return uint64_t(1) << b; }
+// settings.cfg's names for the kinds of input, by MicInput.
+const char *const micBoostKeys[MicInputs] = {"headset", "usb", "desktop"};
 struct Settings {
     // Two layouts, so switching controller mode never loses the other one's
     // buttons. The pad starts on L, ZL, R, ZR, B; the guitar on the patched
@@ -134,6 +136,9 @@ struct Settings {
     double micMs = 0;
     int micSensitivity = 1, originalVocals = 2;
     std::string micDevice;
+    // The boost, in dB, for each kind of input (MicInput): a USB microphone
+    // can be far quieter than a headset on the jack.
+    std::array<int, MicInputs> micBoost{};
     float micGate() const {
         static constexpr float gates[3] = {-48, -55, -62};
         return gates[std::clamp(micSensitivity, 0, 2)];
@@ -217,6 +222,9 @@ struct Settings {
                 micSensitivity = whole(v, 0, 2);
             if (k == "original_vocals")
                 originalVocals = whole(v, 0, 2);
+            for (int i = 0; i < MicInputs; ++i)
+                if (k == std::string("mic_boost_") + micBoostKeys[i])
+                    micBoost[size_t(i)] = clampBoost(whole(v, 0, micBoostMax));
             if (k == "difficulty")
                 difficulty = whole(v, 0, 3);
             // Checked as a whole below: a damaged layout goes back to its default.
@@ -252,6 +260,8 @@ struct Settings {
           << '\n';
         if (!micDevice.empty())
             f << "mic_device " << micDevice << '\n';
+        for (int i = 0; i < MicInputs; ++i)
+            f << "mic_boost_" << micBoostKeys[i] << ' ' << micBoost[size_t(i)] << '\n';
         if (language >= 0)
             f << "language " << language << '\n';
         if (!lastSong.empty())
@@ -1364,7 +1374,7 @@ void menu(float cx, float y, float spacing, const std::vector<std::string> &item
 
 // The options screens: a short list of categories, each opening its own page,
 // so every setting sits under a name that says what it is for.
-enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage, MicCheck, MicCalibrate, MicDelay, MicSensitivity, OriginalVocals, Microphone };
+enum class Opt { Mode, NoFail, HitWindow, Speed, Lefty, TimingOverlay, FilmGrain, Music, Effects, CalibrateAudio, AudioOffset, CalibrateVideo, VideoOffset, Fret, Test, Reset, Language, Highway, Palette, Rumble, HitRatings, BackgroundVideo, Lyrics, Stage, MicCheck, MicCalibrate, MicDelay, MicSensitivity, OriginalVocals, Microphone, MicBoost };
 struct OptionRow {
     Opt id;
     int fret = 0;
@@ -1462,9 +1472,14 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
                         tr("Shows the words over the highway as they are sung, for songs that have them."), true});
     } else if (page == VocalsPage) {
         rows.push_back({Opt::MicCheck, 0, tr("Mic check"), tr("TO OPEN"),
-                        tr("Shows the microphone's level and the note it hears. Try it before you sing."), false, a});
+                        tr("The mic's level and the note it hears, and Auto-level to set the boost. Try it first."),
+                        false, a});
+        auto boost = [](int db) { return "+" + std::to_string(db) + " dB"; };
+        const char *const boostHelp = "Makes a quiet mic louder before anything listens to it. Auto-level on the "
+                                      "mic check sets it for you.";
 #ifdef __SWITCH__
-        // The console chooses between a USB microphone and the headset jack.
+        // The console chooses between a USB microphone and the headset jack,
+        // each with its own boost.
         rows.push_back({Opt::Microphone, 0, tr("Microphone"),
                         tr(s.micDevice == "usb" ? "USB MIC" : s.micDevice == "headset" ? "HEADSET JACK" : "AUTO"),
                         tr(s.micDevice == "usb"       ? "Only a USB microphone. Without one, a song with vocals will not start."
@@ -1472,13 +1487,19 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
                                                       : "A USB microphone when one is plugged in, otherwise a headset on the "
                                                         "headphone jack."),
                         true});
+        rows.push_back({Opt::MicBoost, int(MicInput::Usb), tr("USB mic boost"),
+                        boost(s.micBoost[size_t(MicInput::Usb)]), tr(boostHelp), true});
+        rows.push_back({Opt::MicBoost, int(MicInput::Headset), tr("Headset boost"),
+                        boost(s.micBoost[size_t(MicInput::Headset)]), tr(boostHelp), true});
 #else
         rows.push_back({Opt::Microphone, 0, tr("Microphone"), s.micDevice.empty() ? std::string(tr("DEFAULT")) : s.micDevice,
                         tr("The input to sing into."), true});
+        rows.push_back({Opt::MicBoost, int(MicInput::Desktop), tr("Mic boost"),
+                        boost(s.micBoost[size_t(MicInput::Desktop)]), tr(boostHelp), true});
 #endif
         static const char *const sensitivity[] = {"LOW", "NORMAL", "HIGH"};
         rows.push_back({Opt::MicSensitivity, 0, tr("Mic sensitivity"), tr(sensitivity[s.micSensitivity]),
-                        tr("How quiet a voice still counts. Raise it for a quiet mic, lower it if noise scores."), true});
+                        tr("How quiet a voice still counts. Lower it if background noise scores."), true});
         rows.push_back({Opt::MicCalibrate, 0, tr("Calibrate mic"), tr("TO START"),
                         tr("Calibrate audio first. Then clap or tap the mic on every click to measure its delay."),
                         false, a});
@@ -1877,6 +1898,13 @@ int main(int argc, char **argv) {
         PitchTrail micTrail;
         float micPeak = -99, micLevel = -99, micPitch = -1;
         double micHeardAt = -1e9, micOnsetAt = -1e9;
+        // Auto-level on the mic check: 0 off, 1 listening to the room, 2 to the
+        // singer, 3 done (the result shows until something else is pressed).
+        int levelStep = 0;
+        double levelStepAt = 0;
+        std::vector<float> levelQuiet, levelSung;
+        levelQuiet.reserve(512), levelSung.reserve(512);
+        AutoLevel levelResult;
         // Why the mic is not listening, translated, with the console's code.
         auto micProblem = [&]() {
             const std::string code = mic.errorCode();
@@ -3046,6 +3074,7 @@ int main(int argc, char **argv) {
                         message = micProblem();
                 }
                 mic.setGate(settings.micGate());
+                mic.setBoost(settings.micBoost[size_t(mic.kind())]);
                 micFrames.clear();
                 mic.drain(micFrames);
                 // A microphone that stops mid-song (unplugged) says so.
@@ -3594,7 +3623,7 @@ int main(int argc, char **argv) {
                         // A singer can check the mic before the song starts.
                         audio.playSfx(Sfx::Select, .7f);
                         micCheckReturn = Screen::Select;
-                        micTrail.clear(), micPeak = -99, micHeardAt = micOnsetAt = -1e9;
+                        micTrail.clear(), micPeak = -99, micHeardAt = micOnsetAt = -1e9, levelStep = 0;
                         screen = Screen::MicCheck;
                     } else if (accept) {
                         const int t = sung >= 0 ? 0 : findTrack(*song, selectedPart(), diffRow);
@@ -3985,7 +4014,7 @@ int main(int argc, char **argv) {
                         if (accept) {
                             audio.playSfx(Sfx::Select, .7f);
                             micCheckReturn = Screen::Settings;
-                            micTrail.clear(), micPeak = -99, micHeardAt = micOnsetAt = -1e9;
+                            micTrail.clear(), micPeak = -99, micHeardAt = micOnsetAt = -1e9, levelStep = 0;
                             screen = Screen::MicCheck;
                         }
                         break;
@@ -4021,6 +4050,11 @@ int main(int argc, char **argv) {
                             settings.micDevice = inputs[at];
                         }
                         break;
+                    case Opt::MicBoost: {
+                        int &db = settings.micBoost[size_t(row.fret)];
+                        db = clampBoost(db + delta * micBoostStep);
+                        break;
+                    }
                     case Opt::Test:
                         if (accept) {
                             diagnostics = true;
@@ -4581,12 +4615,39 @@ int main(int argc, char **argv) {
                     if (f.onset)
                         micOnsetAt = f.time;
                     micTrail.add(f.time, f.pitch);
+                    // Auto-level: the room, then the singer, each after half a
+                    // second to settle in.
+                    if (levelStep == 1 && f.time >= levelStepAt + .5)
+                        levelQuiet.push_back(f.level);
+                    if (levelStep == 2 && f.time >= levelStepAt + .5)
+                        levelSung.push_back(f.level);
                 }
-                if (left || right) {
-                    settings.micSensitivity = std::clamp(settings.micSensitivity + (right ? 1 : -1), 0, 2);
+                int &boost = settings.micBoost[size_t(mic.kind())];
+                const bool measuring = levelStep == 1 || levelStep == 2;
+                if (levelStep == 1 && now() - levelStepAt >= 3.5) {
+                    levelStep = 2, levelStepAt = now();
+                    audio.playSfx(Sfx::Count, .8f);
+                } else if (levelStep == 2 && now() - levelStepAt >= 3.5) {
+                    levelResult = autoLevel(levelQuiet, levelSung, boost, settings.micGate());
+                    boost = levelResult.boost;
+                    levelStep = 3;
+                    audio.playSfx(levelResult.verdict == AutoLevel::Good ? Sfx::Streak : Sfx::Toggle);
+                }
+                if ((secondary || key(SDL_SCANCODE_TAB)) && mic.active() && !measuring) {
+                    levelQuiet.clear(), levelSung.clear();
+                    levelStep = 1, levelStepAt = now();
+                    audio.playSfx(Sfx::Select, .7f);
+                } else if ((left || right) && !measuring) {
+                    boost = clampBoost(boost + (right ? micBoostStep : -micBoostStep));
+                    levelStep = 0;
                     audio.playSfx(Sfx::Toggle, .8f);
-                }
-                if (back || accept) {
+                } else if ((up || down) && !measuring) {
+                    settings.micSensitivity = std::clamp(settings.micSensitivity + (up ? 1 : -1), 0, 2);
+                    audio.playSfx(Sfx::Toggle, .8f);
+                } else if (back && measuring) {
+                    levelStep = 0; // stop measuring, keep the boost
+                    audio.playSfx(Sfx::Back);
+                } else if (back || (accept && !measuring)) {
                     audio.playSfx(Sfx::Back);
                     screen = micCheckReturn;
                 }
@@ -6158,8 +6219,8 @@ int main(int argc, char **argv) {
                     w.maxWidth = 760;
                     text(110, 164, tr(mic.warning()), w);
                 }
-                // Level: loudness on a -90 to 0 dBFS scale, with the voice gate
-                // marked, so a quiet mic or a noisy room is plain to see.
+                // Level: loudness on a -90 to 0 dBFS scale (boost included), with
+                // the voice gate marked, so a quiet mic or a noisy room is plain to see.
                 const float bx = 110, bw = 1060, by = 196, floorDb = -90;
                 auto dbX = [&](float db) { return bx + bw * std::clamp((db - floorDb) / -floorDb, 0.0f, 1.0f); };
                 const bool loudEnough = micLevel >= settings.micGate();
@@ -6183,7 +6244,30 @@ int main(int argc, char **argv) {
                 // The note heard, big, and the last few seconds of pitch on a
                 // little staff of Cs.
                 const bool heard = now() - micHeardAt < .3;
-                {
+                const int boost = settings.micBoost[size_t(mic.kind())];
+                if (levelStep > 0) {
+                    // Auto-level, step by step, where the note would show.
+                    rect(100, 262, 380, 284, {6, 6, 10, 225});
+                    text(122, 276, tr("AUTO-LEVEL"), stencil(26, ink::chrome, ink::steel));
+                    const float stepped = float(std::clamp((now() - levelStepAt) / 3.5, 0.0, 1.0));
+                    static const char *const steps[2] = {"Stay quiet", "Sing a long note"};
+                    for (int k = 0; k < 2; ++k) {
+                        const float y = 330 + float(k) * 62;
+                        const bool on = levelStep == k + 1, done = levelStep > k + 1;
+                        const SDL_Color c = on ? ink::acid : done ? ink::white : ink::faint;
+                        text(122, y, std::to_string(k + 1), stencil(26, c, mix(c, {0, 0, 0, 255}, .3f)));
+                        text(156, y + 2, tr(steps[k]), body(22, c));
+                        rect(156, y + 34, 300, 6, {40, 40, 48, 255});
+                        rect(156, y + 34, 300 * (done ? 1 : on ? stepped : 0), 6, c);
+                    }
+                    if (levelStep == 3) {
+                        static const char *const verdicts[] = {"LEVEL SET", "NOISY ROOM", "STILL QUIET", "NO VOICE HEARD"};
+                        const bool good = levelResult.verdict == AutoLevel::Good;
+                        text(122, 462, tr(verdicts[levelResult.verdict]), stencil(24, good ? ink::acid : ink::blood,
+                                                                                  good ? SDL_Color{80, 150, 30, 255} : ink::blood));
+                        text(122, 496, tr("Boost: {}", "+" + std::to_string(levelResult.boost) + " dB"), body(22, ink::white));
+                    }
+                } else {
                     int octave = 0;
                     const char *name = heard ? noteName(micPitch, octave) : nullptr;
                     if (heard) {
@@ -6230,16 +6314,29 @@ int main(int argc, char **argv) {
                 {
                     static const char *const sensitivity[] = {"LOW", "NORMAL", "HIGH"};
                     auto info = body(18, ink::dim);
-                    text(110, 556, tr("Sensitivity: {}", tr(sensitivity[settings.micSensitivity])) + "     " +
+                    text(110, 556, tr("Boost: {}", "+" + std::to_string(boost) + " dB") + "     " +
+                                       tr("Sensitivity: {}", tr(sensitivity[settings.micSensitivity])) + "     " +
                                        tr("Mic delay: {} ms", int(settings.micMs)),
                          info);
-                    auto help = body(17, ink::faint);
+                    // What to do now: the steps of auto-level, what it found, or how to read the screen.
+                    static const char *const verdictHelp[] = {
+                        "Your singing now sits well above the voice gate, and the quiet room below it.",
+                        "The room is almost as loud as your singing: sing closer to the mic, or somewhere quieter.",
+                        "Still quiet at the most boost the room allows: sing closer, or turn the mic up if it can.",
+                        "No singing was heard, so the boost is unchanged. Press Y and sing when it asks."};
+                    const char *line = levelStep == 1   ? "Stay quiet for three seconds: auto-level is listening to the room."
+                                       : levelStep == 2 ? "Now sing a long note, as loud as you would in a song."
+                                       : levelStep == 3 ? verdictHelp[levelResult.verdict]
+                                                        : "Sing or talk: the bar should pass the gate and the note follow "
+                                                          "your voice. Y sets the boost for you.";
+                    auto help = body(17, levelStep == 3 && levelResult.verdict != AutoLevel::Good ? ink::blood : ink::faint);
                     help.maxWidth = 1060;
-                    text(110, 586, tr("Sing or talk: the bar should pass the gate and the note follow your voice. "
-                                      "Clap to see a clap register."),
-                         help);
+                    text(110, 586, tr(line), help);
                 }
-                hints({{"<>", tr("SENSITIVITY")}, {glyphBack, tr("BACK")}});
+                if (levelStep == 1 || levelStep == 2)
+                    hints({{glyphBack, tr("STOP")}});
+                else
+                    hints({{"<>", tr("BOOST")}, {"^v", tr("SENSITIVITY")}, {glyphAlt, tr("AUTO-LEVEL")}, {glyphBack, tr("BACK")}});
             } else if (screen == Screen::Calibrate) {
                 const double time = calibrationTime();
                 const bool done = calibration.done();
@@ -7794,8 +7891,9 @@ int main(int argc, char **argv) {
                     // of a title, SWITCH_HERO_PART=Vocals|Harmony 1..3, SWITCH_HERO_DIFF=0..3,
                     // SWITCH_HERO_AT=seconds into the song. The run's tallies are printed
                     // when it ends; SWITCH_HERO_RESULT=1 takes the screenshot of the results. Frames run at about 60 a second, so the file feed
-                    // keeps pace with them. SWITCH_HERO_OPEN=miccheck opens the mic check, and
-                    // with SWITCH_HERO_CALIBRATE=1 the mic calibration; vocaloptions opens the
+                    // keeps pace with them. SWITCH_HERO_OPEN=miccheck opens the mic check (with
+                    // SWITCH_HERO_AUTOLEVEL=1 running auto-level, and SWITCH_HERO_MIC_WAV_GAIN=dB
+                    // making the file quieter), and with SWITCH_HERO_CALIBRATE=1 the mic calibration; vocaloptions opens the
                     // options page SWITCH_HERO_PAGE (the Vocals page, or -1 for the list of
                     // pages) on SWITCH_HERO_ROW; select opens SWITCH_HERO_SONG's instruments on
                     // SWITCH_HERO_ROW.
@@ -7820,6 +7918,9 @@ int main(int argc, char **argv) {
                     } else if (frames == 0 && o == "miccheck") {
                         micCheckReturn = Screen::Settings;
                         screen = Screen::MicCheck;
+                    } else if (frames == 1 && o == "miccheck" && std::getenv("SWITCH_HERO_AUTOLEVEL")) {
+                        levelQuiet.clear(), levelSung.clear();
+                        levelStep = 1, levelStepAt = now();
                     } else if (frames == 0) {
                         const std::string want = std::getenv("SWITCH_HERO_SONG") ? std::getenv("SWITCH_HERO_SONG") : "";
                         for (const auto &e : entries)
