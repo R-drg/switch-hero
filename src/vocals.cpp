@@ -482,13 +482,13 @@ void VocalSession::sing(const SungFrame &f) {
     }
     // A loud sound between phrases deploys overdrive, as clapping into the mic
     // does in the originals.
-    if (f.onsetLevel >= deployLevel && canDeploy(f.time)) {
+    if (clapAtMic(f.onsetLevel, f.onsetRise) && canDeploy(f.time)) {
         activate();
         deployedAt = f.time;
     }
 }
 bool VocalSession::canDeploy(double time) const {
-    if (powerActive || power < .5 || !betweenPhrases(time))
+    if (powerActive || power < .5 || !betweenPhrases(time, deployGrace))
         return false;
     // Never a clap a percussion section is asking for.
     const auto &perc = part->percussion;
@@ -554,10 +554,10 @@ int VocalSession::phraseAt(double time) const {
     auto it = std::lower_bound(ps.begin(), ps.end(), time, [](const VocalPhrase &p, double t) { return p.endTime < t; });
     return it == ps.end() ? -1 : int(it - ps.begin());
 }
-bool VocalSession::betweenPhrases(double time) const {
+bool VocalSession::betweenPhrases(double time, double after) const {
     for (size_t k = 0; k < phrases.size(); ++k) {
         const auto &p = part->phrases[k];
-        if (phrases[k].needed > 0 && time >= p.time - .1 && time <= phrases[k].until + .1)
+        if (phrases[k].needed > 0 && time >= p.time - .1 && time <= phrases[k].until + after)
             return false;
     }
     return true;

@@ -4225,7 +4225,7 @@ int main(int argc, char **argv) {
                         mic.align(time);
                         for (const auto &f : micFrames) {
                             const double at = micTime(f.time, time);
-                            sg.sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel});
+                            sg.sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel, f.onsetRise});
                             singerTrail.add(at, f.pitch);
                         }
                         sg.update(time);
@@ -4334,7 +4334,7 @@ int main(int argc, char **argv) {
                         vocal->activate();
                     for (const auto &f : micFrames) {
                         const double at = micTime(f.time, time);
-                        vocal->sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel});
+                        vocal->sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel, f.onsetRise});
                         singerTrail.add(at, f.pitch);
                     }
                     vocal->update(time);
@@ -4643,7 +4643,8 @@ int main(int argc, char **argv) {
                     micPeak = std::max(micPeak, f.level);
                     if (f.pitch >= 0)
                         micPitch = f.pitch, micHeardAt = f.time;
-                    if (f.onset)
+                    // Claps, as loud and sharp as it takes to deploy star power.
+                    if (f.onset && VocalSession::clapAtMic(f.onsetLevel, f.onsetRise))
                         micOnsetAt = f.time;
                     micTrail.add(f.time, f.pitch);
                     // Auto-level: the room, then the singer, each after half a

@@ -34,7 +34,7 @@ void PitchDetector::reset() {
         b.z1 = b.z2 = 0;
     written = sinceHop = phase = hopSamples = 0;
     hopEnergy = background = 0;
-    lastOnset = -1e9;
+    lastOnset = -1e9, lastOnsetEnergy = 0;
 }
 void PitchDetector::feed(const float *samples, size_t count, double time, std::vector<PitchFrame> &out) {
     for (size_t i = 0; i < count; ++i) {
@@ -63,12 +63,16 @@ void PitchDetector::analyse(double time, std::vector<PitchFrame> &out) {
     f.time = time;
     // Onsets come from the raw input, hop by hop: a clap is mostly above the
     // low-pass. Loud, well above the recent average, and not right after
-    // another one.
+    // another one, unless far louder than it (a clap just after a drum hit
+    // leaking in from a speaker, or one that started at the very end of the
+    // hop before).
     const double energy = hopSamples ? hopEnergy / double(hopSamples) : 0;
     hopEnergy = 0, hopSamples = 0;
-    const double loud = std::pow(10.0, -40 / 10.0);
-    if (energy > loud && energy > 8 * std::max(background, 1e-7) && time - lastOnset > .08)
-        f.onset = true, f.onsetLevel = float(10 * std::log10(energy)), lastOnset = time;
+    const double loud = std::pow(10.0, -40 / 10.0), before = std::max(background, 1e-7);
+    if (energy > loud && energy > 8 * before && (time - lastOnset > .08 || energy > 8 * lastOnsetEnergy)) {
+        f.onset = true, f.onsetLevel = float(10 * std::log10(energy)), f.onsetRise = float(10 * std::log10(energy / before));
+        lastOnset = time, lastOnsetEnergy = energy;
+    }
     background = background * .9 + energy * .1;
 
     const size_t start = written % size;

@@ -85,8 +85,8 @@ std::string chartFile() {
         lead.note(t, t + 60, 96);
     lead.note(7920, 7980, 97);
     // Phrase 4, after a gap long enough to deploy overdrive in.
-    lead.note(10080, 12000, 105);
-    lead.note(10080, 11040, 64, "long"), lead.note(11040, 11900, 60, "note");
+    lead.note(10560, 12480, 105);
+    lead.note(10560, 11520, 64, "long"), lead.note(11520, 12380, 60, "note");
     lead.meta(9700, 1, "[idle]");
 
     Track h1, h2, h3;
@@ -148,7 +148,7 @@ void perform(VocalSession &session, const std::vector<float> &audio) {
         detector.feed(audio.data() + at, std::min<size_t>(960, audio.size() - at), double(at) / 48000, frames);
         for (const auto &f : frames) {
             session.update(f.time);
-            session.sing({f.time, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel});
+            session.sing({f.time, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel, f.onsetRise});
         }
     }
     session.update(double(audio.size()) / 48000 + 1);
@@ -303,21 +303,21 @@ int main(int argc, char **argv) {
         }
 
         // ---------------------------------------------------------- scoring
-        const double length = 13;
+        const double length = 14;
         const int awesome = int(VocalRating::Awesome);
         {
             // Sung right, every phrase is Awesome, on every difficulty, and the
             // overdrive it earns deploys with a clap in the gap after phrase 3.
             for (int d = 0; d < 4; ++d) {
                 VocalSession s(song, lead, d);
-                perform(s, sing(lead, length, 0, 0, true, {10.25}));
+                perform(s, sing(lead, length, 0, 0, true, {10.75}));
                 const auto r = ratingsOf(s);
                 check(std::all_of(r.begin(), r.end(), [&](int x) { return x == awesome; }), "a perfect singer is awesome");
                 check(s.streak == 5 && s.bestStreak == 5 && s.ratings[size_t(awesome)] == 5, "the streak counts phrases");
                 check(s.percussionHit == 4 && s.percussionTotal == 4, "taps on the mic hit the percussion");
                 check(s.accuracy() > .99 && s.onPitch / s.pitched > .85, "accuracy and time on pitch");
                 if (d == 3) {
-                    check(s.deployedAt > 10.2 && s.deployedAt < 10.35, "a clap between phrases deploys overdrive");
+                    check(s.deployedAt > 10.7 && s.deployedAt < 10.85, "a clap between phrases deploys overdrive");
                     check(s.meter > .8, "the meter climbs");
                 }
             }
@@ -332,7 +332,7 @@ int main(int argc, char **argv) {
             // Points: syllables times the rating's weight times the multiplier,
             // which grows with the streak and doubles in overdrive.
             VocalSession s(song, lead, 3);
-            perform(s, sing(lead, length, 0, 0, true, {10.25}));
+            perform(s, sing(lead, length, 0, 0, true, {10.75}));
             // Five syllables at x1 (the slide is not one), two at x2, three at
             // x3, four taps at x4, then two syllables at x4 doubled by overdrive.
             const double expected = 50 * (5 * 1 + 2 * 2 + 3 * 3 + 4 * 4 + 2 * 8);
@@ -396,32 +396,75 @@ int main(int argc, char **argv) {
                   "practice skips the phrases before the loop");
         }
         {
-            // A modest clap, a 10 ms hiss, deploys overdrive: judged on its full
-            // loudness, not on the voice band its `level` is measured in, where
-            // most of a clap's sound does not reach.
-            std::vector<float> audio(size_t(length * 48000), 0.0f);
+            // A clap at the mic, a 10 ms hiss: judged on its full loudness, not
+            // on the voice band its `level` is measured in, where most of a
+            // clap's sound does not reach.
             std::mt19937 random(11);
-            std::uniform_real_distribution<float> hiss(-.03f, .03f);
-            for (size_t i = size_t(10.25 * 48000), k = 0; k < 480; ++i, ++k)
-                audio[i] = hiss(random);
-            PitchDetector d(48000);
-            std::vector<PitchFrame> frames;
-            d.feed(audio.data(), audio.size(), 0, frames);
-            const auto clap = std::find_if(frames.begin(), frames.end(), [](const PitchFrame &f) { return f.onset; });
+            std::uniform_real_distribution<float> hiss(-.45f, .45f);
+            auto clapAt = [&](std::vector<float> &audio, double at) {
+                for (size_t i = size_t(at * 48000), k = 0; k < 480; ++i, ++k)
+                    audio[i] += hiss(random);
+            };
+            auto onsetsIn = [](const std::vector<float> &audio, double from, double to) {
+                PitchDetector d(48000);
+                std::vector<PitchFrame> frames, out;
+                d.feed(audio.data(), audio.size(), 0, frames);
+                for (const auto &f : frames)
+                    if (f.onset && f.time >= from && f.time <= to)
+                        out.push_back(f);
+                return out;
+            };
+            std::vector<float> audio(size_t(length * 48000), 0.0f);
+            clapAt(audio, 10.75);
+            const auto clap = onsetsIn(audio, 10.7, 10.8);
             VocalSession s(song, lead, 3);
             s.noFail = true, s.power = .5;
-            check(clap != frames.end() && clap->level < s.deployLevel - 3 && clap->onsetLevel >= s.deployLevel,
+            check(clap.size() == 1 && clap[0].level < s.deployLevel && clap[0].onsetLevel >= s.deployLevel + 5,
                   "a clap is far louder than its level in the voice band");
             perform(s, audio);
-            check(s.deployedAt > 10.2 && s.deployedAt < 10.35, "a modest clap between phrases deploys overdrive");
-            // So does a shout.
+            check(s.deployedAt > 10.7 && s.deployedAt < 10.85, "a clap between phrases deploys overdrive");
+
+            // Music from a speaker: a bass line and a hi-hat every eighth of a
+            // second, as loud at the mic as singing. The hats are attacks, but
+            // neither loud nor sharp enough to be a clap at the mic; a clap
+            // over them still is.
+            std::uniform_real_distribution<float> noise(-1, 1);
+            for (size_t i = size_t(9 * 48000); i < size_t(12 * 48000); ++i) {
+                const double t = double(i) / 48000, hat = std::fmod(t, .125);
+                audio[i] = float(.02 * std::sin(2 * 3.14159265358979 * 82 * t) +
+                                 (hat < .03 ? .2 * std::exp(-hat / .006) * noise(random) : 0));
+            }
+            const auto hats = onsetsIn(audio, 10.4, 10.7);
+            VocalSession bleed(song, lead, 3);
+            bleed.noFail = true, bleed.power = .5;
+            perform(bleed, audio);
+            check(hats.size() >= 2 && !bleed.powerActive && bleed.deployedAt < 0,
+                  "hi-hats leaking in from a speaker do not deploy overdrive");
+            clapAt(audio, 10.75);
+            VocalSession over(song, lead, 3);
+            over.noFail = true, over.power = .5;
+            perform(over, audio);
+            check(over.deployedAt > 10.7 && over.deployedAt < 10.85, "a clap over the music does");
+
+            // A loud shout does too.
             std::fill(audio.begin(), audio.end(), 0.0f);
-            for (size_t i = size_t(10.2 * 48000), k = 0; k < 9600; ++i, ++k)
-                audio[i] = float(.2 * std::sin(2 * 3.14159265358979 * 220 * double(k) / 48000));
+            for (size_t i = size_t(10.7 * 48000), k = 0; k < 9600; ++i, ++k)
+                audio[i] = float(.3 * std::sin(2 * 3.14159265358979 * 220 * double(k) / 48000));
             VocalSession shout(song, lead, 3);
             shout.noFail = true, shout.power = .5;
             perform(shout, audio);
-            check(shout.deployedAt > 10.15 && shout.deployedAt < 10.3, "a shout between phrases deploys overdrive");
+            check(shout.deployedAt > 10.65 && shout.deployedAt < 10.8, "a shout between phrases deploys overdrive");
+
+            // The end of the last word, a hard consonant just after the phrase,
+            // does not: claps count from a little after a phrase ends.
+            std::fill(audio.begin(), audio.end(), 0.0f);
+            const double end = s.phrases.back().until;
+            clapAt(audio, end + .2);
+            VocalSession tail(song, lead, 3);
+            tail.noFail = true, tail.power = .5;
+            perform(tail, audio);
+            check(tail.betweenPhrases(end + .2) && !tail.canDeploy(end + .2) && tail.deployedAt < 0,
+                  "a consonant at the end of a phrase does not deploy overdrive");
         }
         {
             // The CLAP! cue and the deploy agree, moment by moment: a clap
@@ -433,16 +476,17 @@ int main(int argc, char **argv) {
                 s.sing({t, -1, -99, .01f});
                 VocalSession probe = s;
                 const bool cue = probe.canDeploy(t);
-                probe.sing({t, -1, -60, .01f, true, -20});
+                probe.sing({t, -1, -60, .01f, true, -10, 30});
                 cued += cue, agreed += probe.powerActive == cue;
             }
             check(agreed == steps && cued > 50, "a clap deploys exactly when the cue shows");
-            check(s.canDeploy(10.25) && !s.canDeploy(1) && !s.canDeploy(10.6), "the cue shows between phrases only");
+            check(s.canDeploy(10.75) && !s.canDeploy(1) && !s.canDeploy(11.1), "the cue shows between phrases only");
+            check(!s.canDeploy(10.2), "but not straight after one");
             check(!s.canDeploy(7.7), "nor just before a percussion section");
             s.power = .25;
-            check(!s.canDeploy(10.25), "nor without half a bar");
+            check(!s.canDeploy(10.75), "nor without half a bar");
             s.power = 1, s.activate();
-            check(!s.canDeploy(10.25), "nor while it burns");
+            check(!s.canDeploy(10.75), "nor while it burns");
         }
         {
             // The microphone to open: a USB input whenever one is listed on
