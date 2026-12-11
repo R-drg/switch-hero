@@ -1,6 +1,7 @@
 // Vocals: the chart read from PART VOCALS and HARM1-3, the pitch detector,
 // and the phrase scoring, checked end to end with a synthetic singer: a sine
 // that follows the chart, fed through the real detector.
+#include "mic_input.hpp"
 #include "pitch.hpp"
 #include "vocals.hpp"
 #include <algorithm>
@@ -393,6 +394,17 @@ int main(int argc, char **argv) {
             check(s.phrases[0].rating == -2 && s.phrases[1].rating == -2 && s.phrases[2].rating == awesome &&
                       s.accuracy() > .99,
                   "practice skips the phrases before the loop");
+        }
+        {
+            // The microphone to open: a USB input whenever one is listed on
+            // automatic, only one when asked for, and never the headset in its place.
+            const std::vector<std::string> none = {"BuiltInHeadset"}, usb = {"BuiltInHeadset", "Uac_3"};
+            check(chooseMicInput("", usb).kind == MicChoice::Usb && chooseMicInput("", usb).name == "Uac_3",
+                  "automatic opens a listed USB microphone, by its current name");
+            check(chooseMicInput("", none).kind == MicChoice::Headset, "automatic falls back to the headset jack");
+            check(chooseMicInput("usb", none).kind == MicChoice::NoUsb, "asking for USB with none listed is an error");
+            check(chooseMicInput("headset", usb).kind == MicChoice::Headset, "the headset jack, even with USB plugged in");
+            check(chooseMicInput("Uac_0", usb).kind == MicChoice::Usb, "an old stored name counts as automatic");
         }
         fs::remove_all(dir);
         std::cout << checks << " vocal checks passed\n";

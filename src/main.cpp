@@ -158,6 +158,10 @@ struct Settings {
             }
             if (k == "mic_device") {
                 std::getline(in >> std::ws, micDevice);
+#ifdef __SWITCH__
+                if (micDevice != "usb" && micDevice != "headset")
+                    micDevice.clear(); // automatic
+#endif
                 continue;
             }
             double v;
@@ -1459,25 +1463,31 @@ std::vector<OptionRow> optionRows(int page, const Settings &s, bool confirmReset
     } else if (page == VocalsPage) {
         rows.push_back({Opt::MicCheck, 0, tr("Mic check"), tr("TO OPEN"),
                         tr("Shows the microphone's level and the note it hears. Try it before you sing."), false, a});
+#ifdef __SWITCH__
+        // The console chooses between a USB microphone and the headset jack.
+        rows.push_back({Opt::Microphone, 0, tr("Microphone"),
+                        tr(s.micDevice == "usb" ? "USB MIC" : s.micDevice == "headset" ? "HEADSET JACK" : "AUTO"),
+                        tr(s.micDevice == "usb"       ? "Only a USB microphone. Without one, a song with vocals will not start."
+                           : s.micDevice == "headset" ? "Only a headset on the headphone jack, even with a USB microphone in."
+                                                      : "A USB microphone when one is plugged in, otherwise a headset on the "
+                                                        "headphone jack."),
+                        true});
+#else
+        rows.push_back({Opt::Microphone, 0, tr("Microphone"), s.micDevice.empty() ? std::string(tr("DEFAULT")) : s.micDevice,
+                        tr("The input to sing into."), true});
+#endif
+        static const char *const sensitivity[] = {"LOW", "NORMAL", "HIGH"};
+        rows.push_back({Opt::MicSensitivity, 0, tr("Mic sensitivity"), tr(sensitivity[s.micSensitivity]),
+                        tr("How quiet a voice still counts. Raise it for a quiet mic, lower it if noise scores."), true});
         rows.push_back({Opt::MicCalibrate, 0, tr("Calibrate mic"), tr("TO START"),
                         tr("Calibrate audio first. Then clap or tap the mic on every click to measure its delay."),
                         false, a});
         rows.push_back({Opt::MicDelay, 0, tr("Mic delay"), ms(s.micMs),
                         tr("Fine-tune by hand in 5 ms steps. Positive makes up for a mic that hears you late."), true});
-        static const char *const sensitivity[] = {"LOW", "NORMAL", "HIGH"};
-        rows.push_back({Opt::MicSensitivity, 0, tr("Mic sensitivity"), tr(sensitivity[s.micSensitivity]),
-                        tr("How quiet a voice still counts. Raise it for a quiet mic, lower it if noise scores."), true});
         static const char *const original[] = {"OFF", "QUIET", "FULL"};
         rows.push_back({Opt::OriginalVocals, 0, tr("Original vocals"), tr(original[s.originalVocals]),
                         tr("The original singer while you sing. Works only on songs with a separate vocals track (vocals.ogg)."),
                         true});
-#ifdef __SWITCH__
-        rows.push_back({Opt::Microphone, 0, tr("Microphone"), tr("CONSOLE INPUT"),
-                        tr("The console's audio input: a headset on the headphone jack."), false});
-#else
-        rows.push_back({Opt::Microphone, 0, tr("Microphone"), s.micDevice.empty() ? std::string(tr("DEFAULT")) : s.micDevice,
-                        tr("The input to sing into."), true});
-#endif
     } else if (page == LanguagePage) {
         // Each language is shown in its own name, so a player who cannot read
         // the current one still recognises theirs.
@@ -1867,6 +1877,11 @@ int main(int argc, char **argv) {
         PitchTrail micTrail;
         float micPeak = -99, micLevel = -99, micPitch = -1;
         double micHeardAt = -1e9, micOnsetAt = -1e9;
+        // Why the mic is not listening, translated, with the console's code.
+        auto micProblem = [&]() {
+            const std::string code = mic.errorCode();
+            return tr("No microphone: {}", tr(mic.error())) + (code.empty() ? "" : " (" + code + ")");
+        };
         // Multiplayer's microphone seat: the part it sings (-1 when nobody
         // sings) and how hard. It needs no controller: any player sets it up.
         int micSeat = -1, micSeatDiff = 3;
@@ -2478,7 +2493,7 @@ int main(int argc, char **argv) {
                 mic.setGate(settings.micGate());
                 if (!mic.open(settings.micDevice)) {
                     audio.playSfx(Sfx::Back);
-                    message = tr("No microphone: {}", mic.error());
+                    message = micProblem();
                     screen = Screen::Select, selectStep = 1;
                     return;
                 }
@@ -2672,7 +2687,7 @@ int main(int argc, char **argv) {
             if (sung >= 0) {
                 mic.setGate(settings.micGate());
                 if (!mic.open(settings.micDevice)) {
-                    message = tr("No microphone: {}", mic.error());
+                    message = micProblem();
                     audio.playSfx(Sfx::Back);
                     return;
                 }
@@ -3028,11 +3043,14 @@ int main(int argc, char **argv) {
                     micTried = true;
                     mic.setGate(settings.micGate());
                     if (!mic.open(settings.micDevice))
-                        message = tr("No microphone: {}", mic.error());
+                        message = micProblem();
                 }
                 mic.setGate(settings.micGate());
                 micFrames.clear();
                 mic.drain(micFrames);
+                // A microphone that stops mid-song (unplugged) says so.
+                if (mic.active() && !mic.error().empty() && message.empty())
+                    message = micProblem();
             }
             if (screen == Screen::Language) {
                 // Moving the cursor switches the language at once, so each
@@ -3993,7 +4011,6 @@ int main(int argc, char **argv) {
                             settings.originalVocals = std::clamp(settings.originalVocals + delta, 0, 2);
                         break;
                     case Opt::Microphone:
-#ifndef __SWITCH__
                         if (delta || accept) {
                             const auto inputs = Microphone::devices();
                             size_t at = 0;
@@ -4003,7 +4020,6 @@ int main(int argc, char **argv) {
                             at = (at + inputs.size() + (delta < 0 ? size_t(-1) : 1)) % inputs.size();
                             settings.micDevice = inputs[at];
                         }
-#endif
                         break;
                     case Opt::Test:
                         if (accept) {
@@ -6134,13 +6150,18 @@ int main(int argc, char **argv) {
             } else if (screen == Screen::MicCheck) {
                 wall(ui, ink::crt);
                 text(58, 24, tr("MIC CHECK"), stencil(60, ink::chrome, {116, 122, 138, 255}));
-                text(72, 104, mic.active() ? tr("listening to: {}", tr(mic.name())) : tr("No microphone: {}", mic.error()),
+                text(72, 104, mic.active() && mic.error().empty() ? tr("listening to: {}", tr(mic.name())) : micProblem(),
                      marker(26, {198, 200, 212, 255}, -2));
                 plate(60, 150, 1160, 470);
-                // Level: loudness on a -70 to 0 dBFS scale, with the voice gate
+                if (!mic.warning().empty()) {
+                    auto w = body(16, ink::blood);
+                    w.maxWidth = 760;
+                    text(110, 164, tr(mic.warning()), w);
+                }
+                // Level: loudness on a -90 to 0 dBFS scale, with the voice gate
                 // marked, so a quiet mic or a noisy room is plain to see.
-                const float bx = 110, bw = 1060, by = 196;
-                auto dbX = [&](float db) { return bx + bw * std::clamp((db + 70) / 70, 0.0f, 1.0f); };
+                const float bx = 110, bw = 1060, by = 196, floorDb = -90;
+                auto dbX = [&](float db) { return bx + bw * std::clamp((db - floorDb) / -floorDb, 0.0f, 1.0f); };
                 const bool loudEnough = micLevel >= settings.micGate();
                 rect(bx, by, bw, 26, {24, 24, 30, 255});
                 rect(bx, by, dbX(micLevel) - bx, 26, loudEnough ? ink::acid : SDL_Color{120, 126, 142, 255});
@@ -6148,7 +6169,7 @@ int main(int argc, char **argv) {
                 micPeak = std::max(micLevel, micPeak - .3f); // the peak marker sinks slowly
                 rect(dbX(settings.micGate()) - 1.5f, by - 10, 3, 46, ink::blood);
                 text(dbX(settings.micGate()) + 8, by + 32, tr("voice gate"), body(15, ink::blood));
-                text(bx, by + 32, "-70 dB", body(15, ink::faint));
+                text(bx, by + 32, "-90 dB", body(15, ink::faint));
                 {
                     auto r = body(15, ink::faint);
                     r.align = Align::Right;
@@ -6264,7 +6285,7 @@ int main(int argc, char **argv) {
                         auto hint = body(22, ink::dim);
                         hint.align = Align::Center;
                         text(700, 370, tr("Clap or tap the mic on every click."), hint);
-                        text(700, 402, mic.active() ? tr("listening to: {}", tr(mic.name())) : mic.error(), hint);
+                        text(700, 402, mic.active() ? tr("listening to: {}", tr(mic.name())) : micProblem(), hint);
                     } else if (!calibratingVideo) {
                         // Nothing on screen moves with the beat: the ears alone set the taps.
                         auto big = stencil(64);
@@ -7857,7 +7878,11 @@ int main(int argc, char **argv) {
                     screen = o == "shop" ? Screen::Shop : Screen::Career;
                 }
                 const int at = std::getenv("SWITCH_HERO_FRAMES") ? std::atoi(std::getenv("SWITCH_HERO_FRAMES")) : 120;
-                if (++frames == at && !shot.empty()) {
+                // SWITCH_HERO_SECONDS takes the screenshot that long after the first
+                // frame instead, for screens that run on the clock (the mic check).
+                static const double opened = now();
+                const char *after = std::getenv("SWITCH_HERO_SECONDS");
+                if ((after ? (++frames, now() - opened >= std::atof(after)) : ++frames == at) && !shot.empty()) {
                     screenshot(shot);
                     running = false;
                 }
