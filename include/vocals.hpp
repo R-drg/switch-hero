@@ -65,6 +65,7 @@ struct SungFrame {
     float level = -99; // loudness, dBFS
     float length = .01f;
     bool onset = false; // a sudden loud attack: a clap or a tap on the mic
+    float onsetLevel = -99; // how loud the attack was, unfiltered, dBFS
 };
 
 // The difficulty's tolerances. A frame inside a note counts in full within
@@ -95,7 +96,9 @@ struct VocalSession {
     // the same gate the pitch detector uses).
     float gate = -55;
     // A clap, tap or shout between phrases deploys overdrive: an onset from
-    // the detector, at least this loud.
+    // the detector whose attack, over the full band, is at least this loud.
+    // (A clap is mostly hiss above where a voice is measured, so `level`
+    // would make it sound far quieter than it is.)
     float deployLevel = -45;
 
     // Numbers, documented in the README.

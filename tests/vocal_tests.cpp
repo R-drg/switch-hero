@@ -148,7 +148,7 @@ void perform(VocalSession &session, const std::vector<float> &audio) {
         detector.feed(audio.data() + at, std::min<size_t>(960, audio.size() - at), double(at) / 48000, frames);
         for (const auto &f : frames) {
             session.update(f.time);
-            session.sing({f.time, f.pitch, f.level, float(PitchDetector::hop), f.onset});
+            session.sing({f.time, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel});
         }
     }
     session.update(double(audio.size()) / 48000 + 1);
@@ -394,6 +394,34 @@ int main(int argc, char **argv) {
             check(s.phrases[0].rating == -2 && s.phrases[1].rating == -2 && s.phrases[2].rating == awesome &&
                       s.accuracy() > .99,
                   "practice skips the phrases before the loop");
+        }
+        {
+            // A modest clap, a 10 ms hiss, deploys overdrive: judged on its full
+            // loudness, not on the voice band its `level` is measured in, where
+            // most of a clap's sound does not reach.
+            std::vector<float> audio(size_t(length * 48000), 0.0f);
+            std::mt19937 random(11);
+            std::uniform_real_distribution<float> hiss(-.03f, .03f);
+            for (size_t i = size_t(10.25 * 48000), k = 0; k < 480; ++i, ++k)
+                audio[i] = hiss(random);
+            PitchDetector d(48000);
+            std::vector<PitchFrame> frames;
+            d.feed(audio.data(), audio.size(), 0, frames);
+            const auto clap = std::find_if(frames.begin(), frames.end(), [](const PitchFrame &f) { return f.onset; });
+            VocalSession s(song, lead, 3);
+            s.noFail = true, s.power = .5;
+            check(clap != frames.end() && clap->level < s.deployLevel - 3 && clap->onsetLevel >= s.deployLevel,
+                  "a clap is far louder than its level in the voice band");
+            perform(s, audio);
+            check(s.deployedAt > 10.2 && s.deployedAt < 10.35, "a modest clap between phrases deploys overdrive");
+            // So does a shout.
+            std::fill(audio.begin(), audio.end(), 0.0f);
+            for (size_t i = size_t(10.2 * 48000), k = 0; k < 9600; ++i, ++k)
+                audio[i] = float(.2 * std::sin(2 * 3.14159265358979 * 220 * double(k) / 48000));
+            VocalSession shout(song, lead, 3);
+            shout.noFail = true, shout.power = .5;
+            perform(shout, audio);
+            check(shout.deployedAt > 10.15 && shout.deployedAt < 10.3, "a shout between phrases deploys overdrive");
         }
         {
             // The microphone to open: a USB input whenever one is listed on

@@ -18,6 +18,9 @@ struct PitchFrame {
     float level = -99;  // loudness of the window, dBFS
     float clarity = 0;  // how periodic the window is, 0 to 1
     bool onset = false; // a sudden loud attack in this hop
+    // How loud the attack was, dBFS, over the hop of raw input: a clap's
+    // energy is mostly above the low-pass that `level` is measured after.
+    float onsetLevel = -99;
 };
 // MIDI note number from a frequency, and back.
 float midiFromHz(double hz);

@@ -4194,7 +4194,7 @@ int main(int argc, char **argv) {
                         mic.align(time);
                         for (const auto &f : micFrames) {
                             const double at = micTime(f.time, time);
-                            sg.sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset});
+                            sg.sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel});
                             singerTrail.add(at, f.pitch);
                         }
                         sg.update(time);
@@ -4303,7 +4303,7 @@ int main(int argc, char **argv) {
                         vocal->activate();
                     for (const auto &f : micFrames) {
                         const double at = micTime(f.time, time);
-                        vocal->sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset});
+                        vocal->sing({at, f.pitch, f.level, float(PitchDetector::hop), f.onset, f.onsetLevel});
                         singerTrail.add(at, f.pitch);
                     }
                     vocal->update(time);

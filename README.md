@@ -308,6 +308,10 @@ meter fills on the lane's left edge, and each phrase is rated as it ends.
   quarter of the bar. With half a bar, clap, tap the mic or shout between
   phrases to deploy it (or press the star power button, for a singer holding a
   pad). It lasts 32 beats from full, as on guitar.
+- **Claps** are attacks: a 10 ms stretch of sound above -40 dBFS and eight
+  times the recent average, measured on the full sound (much of a clap is
+  hiss above the band a voice is measured in, where it reads several dB
+  quieter). On a quiet microphone, soft claps may need some boost.
 - **Stars** come from the share of each phrase's meter filled, weighted by
   phrase length, on the same thresholds as the instruments; the results screen
   adds the phrases by rating, the time on pitch, the best phrase streak and the
