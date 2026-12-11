@@ -28,9 +28,10 @@ struct Microphone::Impl {
     static constexpr size_t capacity = 1024; // ten seconds of frames
     std::array<PitchFrame, capacity> ring{};
     std::atomic<size_t> head{0}, tail{0}; // written by the capture side, read by the game
-    std::atomic<float> gate{-55};
+    std::atomic<float> gate{-55}, gain{1};
     std::unique_ptr<PitchDetector> detector;
     std::vector<PitchFrame> fresh;
+    std::vector<float> boosted;
     std::string name, device, warning;
     MicInput kind = MicInput::Desktop;
     // A capture thread can stop on an error of its own, so these are guarded.
@@ -48,10 +49,16 @@ struct Microphone::Impl {
         fresh.reserve(64);
     }
     // From the capture thread: mono samples, the first captured at `time`.
+    // The boost goes on first, so everything after it hears the louder signal.
     void push(const float *samples, size_t count, double time) {
+        if (boosted.size() < count)
+            boosted.resize(count); // grows once, to the capture's block size
+        const float g = gain;
+        for (size_t i = 0; i < count; ++i)
+            boosted[i] = std::clamp(samples[i] * g, -1.0f, 1.0f);
         detector->setGate(gate);
         fresh.clear();
-        detector->feed(samples, count, time, fresh);
+        detector->feed(boosted.data(), count, time, fresh);
         for (const auto &f : fresh) {
             const size_t h = head.load(std::memory_order_relaxed);
             if (h - tail.load(std::memory_order_acquire) >= capacity)
@@ -100,6 +107,10 @@ struct Microphone::Impl {
     std::atomic<double> fileStart{0};
     std::atomic<bool> fileLoops{true};
     bool openFile(const std::string &path) {
+        // SWITCH_HERO_MIC_WAV_GAIN (dB) plays the file quieter or louder, to stand
+        // in for a quiet microphone when trying the boost and auto-level.
+        const char *level = std::getenv("SWITCH_HERO_MIC_WAV_GAIN");
+        const float scale = level ? float(std::pow(10.0, std::atof(level) / 20)) : 1.0f;
         try {
             auto decoder = openDecoder(path);
             fileRate = decoder->rate;
@@ -109,7 +120,7 @@ struct Microphone::Impl {
                     float sum = 0;
                     for (int c = 0; c < decoder->channels; ++c)
                         sum += block[i * size_t(decoder->channels) + size_t(c)];
-                    file.push_back(sum / float(decoder->channels));
+                    file.push_back(sum / float(decoder->channels) * scale);
                 }
         } catch (const std::exception &e) {
             fail(e.what());
@@ -163,10 +174,10 @@ struct Microphone::Impl {
     // buffers are queued with AppendUacInBuffer, each with the read/write
     // transfer memory that holds its samples (the plain append is refused for
     // USB inputs). One wireless USB microphone was tested: 48 kHz stereo
-    // 16-bit, about 25 dB quieter than a headset.
+    // 16-bit, about 25 dB quieter than a headset, which the boost makes up.
     //
     // The device gain cannot be raised past 1 on either, so levels are handled
-    // in software: the detector's gate.
+    // in software: the boost, then the detector's gate.
     static constexpr size_t buffers = 6, bufferBytes = 0x1000; // headset: 1024 frames, about 21 ms each
     std::array<AudioInBuffer, buffers> wave{};
     std::array<void *, buffers> memory{};
@@ -542,6 +553,7 @@ std::string Microphone::errorCode() const {
 }
 std::string Microphone::warning() const { return impl->warning; }
 void Microphone::setGate(float dbfs) { impl->gate = dbfs; }
+void Microphone::setBoost(int db) { impl->gain = boostGain(db); }
 void Microphone::drain(std::vector<PitchFrame> &out) {
     if (active())
         impl->drain(out);

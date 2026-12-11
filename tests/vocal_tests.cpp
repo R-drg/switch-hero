@@ -405,6 +405,31 @@ int main(int argc, char **argv) {
             check(chooseMicInput("usb", none).kind == MicChoice::NoUsb, "asking for USB with none listed is an error");
             check(chooseMicInput("headset", usb).kind == MicChoice::Headset, "the headset jack, even with USB plugged in");
             check(chooseMicInput("Uac_0", usb).kind == MicChoice::Usb, "an old stored name counts as automatic");
+            // Boost: 3 dB steps from 0 to +36.
+            check(clampBoost(-6) == 0 && clampBoost(40) == 36 && clampBoost(13) == 12, "boost steps and range");
+            near(boostGain(0), 1, 1e-6, "no boost");
+            near(boostGain(30), std::pow(10.0, 1.5), 1e-3, "+30 dB is about 31.6 times");
+            // Auto-level, from measured frame levels (dBFS).
+            auto frames = [](float level) { return std::vector<float>(300, level); };
+            const float gate = -55;
+            const auto headset = autoLevel(frames(-67), frames(-38), 0, gate);
+            check(headset.verdict == AutoLevel::Good && headset.boost == 6, "a headset needs a little boost");
+            const auto usbMic = autoLevel(frames(-93), frames(-65), 0, gate);
+            check(usbMic.verdict == AutoLevel::Good && usbMic.boost == 30 && usbMic.quiet < gate - 5 && usbMic.sung > -40,
+                  "a quiet USB mic is boosted until the room nears the gate, the voice well above it");
+            check(autoLevel(frames(-93 + 12), frames(-65 + 12), 12, gate).boost == 30,
+                  "measured through a boost already set, the answer is the same");
+            auto bumpy = frames(-93);
+            std::fill(bumpy.begin(), bumpy.begin() + 40, -75.0f);
+            check(autoLevel(bumpy, frames(-65), 0, gate).boost == 12,
+                  "the room's louder moments, not its average, keep clear of the gate");
+            check(autoLevel(frames(-60), frames(-14), 0, gate).boost == 0, "a loud mic gets no boost");
+            const auto noisy = autoLevel(frames(-52), frames(-44), 0, gate);
+            check(noisy.verdict == AutoLevel::Noisy, "singing barely above the room is a noisy room");
+            const auto faint = autoLevel(frames(-115), frames(-90), 0, gate);
+            check(faint.verdict == AutoLevel::Quiet && faint.boost == 36, "too quiet even at full boost");
+            const auto silent = autoLevel(frames(-80), frames(-79), 9, gate);
+            check(silent.verdict == AutoLevel::NoVoice && silent.boost == 9, "no singing heard keeps the boost");
         }
         fs::remove_all(dir);
         std::cout << checks << " vocal checks passed\n";
