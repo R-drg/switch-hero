@@ -5,7 +5,11 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #ifdef __SWITCH__
@@ -27,10 +31,18 @@ struct Microphone::Impl {
     std::atomic<float> gate{-55};
     std::unique_ptr<PitchDetector> detector;
     std::vector<PitchFrame> fresh;
-    std::string name, error, device;
+    std::string name, device, warning;
+    MicInput kind = MicInput::Desktop;
+    // A capture thread can stop on an error of its own, so these are guarded.
+    mutable std::mutex problemMutex;
+    std::string error, code;
     std::atomic<bool> stopping{false};
     std::thread worker;
 
+    void fail(const std::string &what, const std::string &number = {}) {
+        std::lock_guard<std::mutex> lock(problemMutex);
+        error = what, code = number;
+    }
     void begin(int rate) {
         detector = std::make_unique<PitchDetector>(rate);
         fresh.reserve(64);
@@ -73,12 +85,12 @@ struct Microphone::Impl {
         sdl = SDL_OpenAudioDevice(which.empty() ? nullptr : which.c_str(), 1, &want, &have,
                                   SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
         if (!sdl) {
-            error = SDL_GetError();
+            fail(SDL_GetError());
             return false;
         }
         sdlRate = have.freq;
         begin(have.freq);
-        name = which.empty() ? std::string("default input") : which;
+        name = which.empty() ? std::string("default input") : which, kind = MicInput::Desktop;
         SDL_PauseAudioDevice(sdl, 0);
         return true;
     }
@@ -100,15 +112,15 @@ struct Microphone::Impl {
                     file.push_back(sum / float(decoder->channels));
                 }
         } catch (const std::exception &e) {
-            error = e.what();
+            fail(e.what());
             return false;
         }
         if (file.empty()) {
-            error = "empty file";
+            fail("empty file");
             return false;
         }
         begin(fileRate);
-        name = "file " + fs::path(path).filename().string();
+        name = "file " + fs::path(path).filename().string(), kind = MicInput::Desktop;
         fileStart = seconds();
         worker = std::thread([this] {
             // Ten milliseconds at a time, at the pace a microphone would deliver
@@ -139,35 +151,101 @@ struct Microphone::Impl {
     }
 #else
     // ---------------------------------------------------------- Switch
-    // libnx's audin opens the console's default input, "BuiltInHeadset": the
-    // headset jack (or the console's own headset path). On a console it was
-    // measured at 48 kHz, two identical channels of 16-bit PCM, with a noise
-    // floor near -67 dBFS; the device gain cannot be raised past 1, so any
-    // level handling stays in software (the detector's gate).
+    // Two ways in, both through the console's audio input service (audin):
     //
-    // USB microphones are not reached this way yet: they need the input
-    // opened by name through the audin:u service directly. That belongs in
-    // openSwitch() alone; nothing else here depends on which input it is.
-    static constexpr size_t buffers = 6, bufferBytes = 0x1000; // 1024 frames, about 21 ms each
+    // The headset jack: libnx's audin opens the console's default input,
+    // "BuiltInHeadset". On a console it was measured at 48 kHz, two identical
+    // channels of 16-bit PCM, with a noise floor near -67 dBFS and speech at
+    // -47 to -30.
+    //
+    // A USB microphone: the service lists each one as "Uac_" and a number
+    // that changes every time it is plugged in, and opens it by that name. Its
+    // buffers are queued with AppendUacInBuffer, each with the read/write
+    // transfer memory that holds its samples (the plain append is refused for
+    // USB inputs). One wireless USB microphone was tested: 48 kHz stereo
+    // 16-bit, about 25 dB quieter than a headset.
+    //
+    // The device gain cannot be raised past 1 on either, so levels are handled
+    // in software: the detector's gate.
+    static constexpr size_t buffers = 6, bufferBytes = 0x1000; // headset: 1024 frames, about 21 ms each
     std::array<AudioInBuffer, buffers> wave{};
     std::array<void *, buffers> memory{};
     bool audinUp = false;
-    bool openSwitch(const std::string &) {
-        if (R_FAILED(audinInitialize())) {
-            error = "the console's audio input is not available";
+    static std::string hex(Result rc) {
+        char text[16];
+        std::snprintf(text, sizeof text, "0x%x", unsigned(rc));
+        return text;
+    }
+    // Moves the calling capture thread beside the input poller on core 1,
+    // below it and the mixer but above the loaders, so a chart loading never
+    // starves the mic.
+    static void captureThread() {
+        u64 mask = 0;
+        if (R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && (mask & BIT(1)))
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, u32(BIT(1)));
+        svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2D);
+    }
+    // Interleaved 16-bit PCM to mono, timed so its last sample is now.
+    std::vector<float> mono;
+    void takePcm(const int16_t *pcm, size_t frames, int channels, int rate) {
+        if (mono.size() < frames)
+            mono.resize(frames);
+        for (size_t i = 0; i < frames; ++i) {
+            float sum = 0;
+            for (int c = 0; c < channels; ++c)
+                sum += pcm[i * size_t(channels) + size_t(c)];
+            mono[i] = sum / (32768.0f * float(channels));
+        }
+        push(mono.data(), frames, seconds() - double(frames) / rate);
+    }
+    bool openSwitch(const std::string &device) {
+        if (device == "headset")
+            return openHeadset(); // as before USB was supported: libnx's own session
+        // Which input: the USB inputs the service lists right now, and the choice.
+        std::vector<std::string> listed;
+        Result rc = smGetService(&manager, "audin:u");
+        managerUp = R_SUCCEEDED(rc);
+        if (managerUp)
+            rc = listInputs(listed);
+        if (R_FAILED(rc) && device == "usb") {
+            fail("the console's audio input is not available", hex(rc));
+            return false;
+        }
+        const MicChoice choice = chooseMicInput(device, listed);
+        if (choice.kind == MicChoice::NoUsb) {
+            fail("no USB microphone found: plug it in and turn it on");
+            return false;
+        }
+        if (choice.kind == MicChoice::Usb) {
+            if (openUsb(choice.name))
+                return true;
+            if (device == "usb")
+                return false;
+            // Automatic tried the USB microphone it found and could not open it:
+            // the headset jack instead, and the mic check says why.
+            SDL_Log("Switch Hero: %s (%s); trying the headset jack", error.c_str(), code.c_str());
+            warning = "The USB microphone would not open, so the headset jack is in use.";
+            fail({});
+        }
+        closeUsb(); // only the manager is open here; libnx opens its own session
+        return openHeadset();
+    }
+    bool openHeadset() {
+        if (const Result rc = audinInitialize(); R_FAILED(rc)) {
+            fail("the console's audio input is not available", hex(rc));
             return false;
         }
         audinUp = true;
         const int rate = int(audinGetSampleRate()), channels = int(audinGetChannelCount());
         if (audinGetPcmFormat() != PcmFormat_Int16 || rate <= 0 || channels <= 0) {
-            error = "unexpected audio input format";
+            fail("unexpected audio input format");
             closeSwitch();
             return false;
         }
         for (size_t i = 0; i < buffers; ++i) {
             memory[i] = memalign(0x1000, bufferBytes);
             if (!memory[i]) {
-                error = "out of memory for the microphone";
+                fail("out of memory for the microphone");
                 closeSwitch();
                 return false;
             }
@@ -176,33 +254,20 @@ struct Microphone::Impl {
             wave[i].buffer_size = bufferBytes;
             wave[i].data_size = bufferBytes;
         }
-        if (R_FAILED(audinStartAudioIn())) {
-            error = "the console's audio input would not start";
+        if (const Result rc = audinStartAudioIn(); R_FAILED(rc)) {
+            fail("the console's audio input would not start", hex(rc));
             closeSwitch();
             return false;
         }
         for (auto &w : wave)
             audinAppendAudioInBuffer(&w);
         begin(rate);
-        name = "console input";
+        name = "headset jack", kind = MicInput::Headset;
         worker = std::thread([this, rate, channels] {
-            // Beside the input poller on core 1, below it and the mixer but
-            // above the loaders, so a chart loading never starves the mic.
-            u64 mask = 0;
-            if (R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && (mask & BIT(1)))
-                svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, u32(BIT(1)));
-            svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2D);
-            std::vector<float> mono(bufferBytes / sizeof(int16_t));
+            captureThread();
             auto take = [&](AudioInBuffer *b) {
-                const size_t frames = size_t(b->data_size) / (sizeof(int16_t) * size_t(channels));
-                const auto *pcm = static_cast<const int16_t *>(b->buffer);
-                for (size_t i = 0; i < frames; ++i) {
-                    float sum = 0;
-                    for (int c = 0; c < channels; ++c)
-                        sum += pcm[i * size_t(channels) + size_t(c)];
-                    mono[i] = sum / (32768.0f * float(channels));
-                }
-                push(mono.data(), frames, seconds() - double(frames) / rate);
+                takePcm(static_cast<const int16_t *>(b->buffer),
+                        size_t(b->data_size) / (sizeof(int16_t) * size_t(channels)), channels, rate);
                 b->data_size = bufferBytes; // the whole buffer again, whatever the last capture filled
                 audinAppendAudioInBuffer(b);
             };
@@ -229,6 +294,182 @@ struct Microphone::Impl {
             free(m);
             m = nullptr;
         }
+        closeUsb();
+    }
+
+    // USB, on the service directly: the manager lists and opens inputs, and
+    // the opened input takes the buffers. 0x3000 bytes is 64 ms of 48 kHz
+    // stereo 16-bit, the smallest whole number of pages that is also a whole
+    // number of milliseconds. Three buffers are offered; if the service takes
+    // fewer, capture goes on with those.
+    static constexpr size_t usbBuffers = 3, usbBytes = 0x3000;
+    static constexpr size_t nameLength = 0x100, listedMax = 8;
+    struct UsbSlot {
+        TransferMemory mem{};
+        AudioInBuffer desc{};
+        bool queued = false;
+    };
+    static_assert(offsetof(AudioInBuffer, buffer) == 8 && offsetof(AudioInBuffer, data_size) == 24,
+                  "AudioInBuffer is laid out as the service expects");
+    Service manager{}, input{};
+    Event released{};
+    bool managerUp = false, inputUp = false, eventUp = false, usbStarted = false;
+    std::array<UsbSlot, usbBuffers> slots{};
+    size_t allocated = 0, usable = 0;
+    int usbChannels = 2;
+    Result listInputs(std::vector<std::string> &out) {
+        char names[listedMax][nameLength] = {};
+        u32 count = 0;
+        const Result rc = serviceDispatchOut(&manager, 4, count, // ListAudioInsAutoFiltered
+                                             .buffer_attrs = {SfBufferAttr_HipcAutoSelect | SfBufferAttr_Out},
+                                             .buffers = {{names, sizeof names}});
+        if (R_SUCCEEDED(rc))
+            for (u32 i = 0; i < count && i < listedMax; ++i) {
+                names[i][nameLength - 1] = 0;
+                out.emplace_back(names[i]);
+            }
+        return rc;
+    }
+    // Queues slot i: its descriptor, its tag (the descriptor's address) and
+    // its transfer memory, the one handle the USB append takes.
+    Result submit(size_t i) {
+        UsbSlot &s = slots[i];
+        const u64 tag = u64(uintptr_t(&s.desc));
+        const Result rc = serviceDispatchIn(&input, 10, tag, // AppendUacInBufferAuto
+                                            .buffer_attrs = {SfBufferAttr_HipcAutoSelect | SfBufferAttr_In},
+                                            .buffers = {{&s.desc, sizeof s.desc}}, .in_num_handles = 1,
+                                            .in_handles = {s.mem.handle});
+        if (R_SUCCEEDED(rc))
+            s.queued = true;
+        return rc;
+    }
+    bool openUsb(const std::string &listedName) {
+        char inName[nameLength] = {}, opened[nameLength] = {};
+        std::snprintf(inName, sizeof inName, "%s", listedName.c_str());
+        const struct {
+            u32 rate;
+            u16 channels, reserved;
+            u64 aruid;
+        } request = {48000, 0, 0, appletGetAppletResourceUserId()};
+        struct {
+            u32 rate, channels, format, state;
+        } format = {};
+        Result rc = serviceDispatchInOut(&manager, 3, request, format, // OpenAudioInAuto
+                                         .buffer_attrs = {SfBufferAttr_HipcAutoSelect | SfBufferAttr_In,
+                                                          SfBufferAttr_HipcAutoSelect | SfBufferAttr_Out},
+                                         .buffers = {{inName, nameLength}, {opened, nameLength}},
+                                         .in_send_pid = true, .in_num_handles = 1,
+                                         .in_handles = {CUR_PROCESS_HANDLE}, .out_num_objects = 1,
+                                         .out_objects = &input);
+        if (R_FAILED(rc)) {
+            fail("the USB microphone would not open", hex(rc));
+            return false;
+        }
+        inputUp = true;
+        opened[nameLength - 1] = 0;
+        if (std::strncmp(opened, "Uac", 3) != 0 || format.rate != 48000 || (format.channels != 1 && format.channels != 2) ||
+            format.format != PcmFormat_Int16) {
+            fail("the USB microphone is not 16-bit audio at 48 kHz");
+            return false;
+        }
+        usbChannels = int(format.channels);
+        Handle event = INVALID_HANDLE;
+        rc = serviceDispatch(&input, 4, .out_handle_attrs = {SfOutHandleAttr_HipcCopy}, // RegisterBufferEvent
+                             .out_handles = &event);
+        if (R_FAILED(rc)) {
+            fail("the USB microphone would not open", hex(rc));
+            return false;
+        }
+        eventLoadRemote(&released, event, true);
+        eventUp = true;
+        for (size_t i = 0; i < usbBuffers; ++i) {
+            UsbSlot &s = slots[i];
+            rc = tmemCreate(&s.mem, usbBytes, Perm_Rw);
+            if (R_FAILED(rc))
+                break;
+            ++allocated;
+            s.desc = {};
+            s.desc.buffer = s.mem.src_addr;
+            s.desc.buffer_size = s.desc.data_size = usbBytes;
+            armDCacheFlush(s.desc.buffer, usbBytes);
+            if (R_FAILED(rc = submit(i)))
+                break;
+            ++usable;
+        }
+        if (!usable) {
+            fail("the USB microphone would not take its buffers", hex(rc));
+            return false;
+        }
+        if (usable < usbBuffers)
+            SDL_Log("Switch Hero: USB microphone took %zu of %zu buffers (%s)", usable, usbBuffers, hex(rc).c_str());
+        if (R_FAILED(rc = serviceDispatch(&input, 1))) { // Start
+            fail("the USB microphone would not start", hex(rc));
+            return false;
+        }
+        usbStarted = true;
+        begin(48000);
+        name = "USB microphone", kind = MicInput::Usb;
+        worker = std::thread([this] {
+            captureThread();
+            while (!stopping) {
+                Result rc = eventWait(&released, 20'000'000ULL);
+                if (R_FAILED(rc) && rc != KERNELRESULT(TimedOut)) {
+                    fail("the USB microphone stopped", hex(rc));
+                    return;
+                }
+                u64 tags[usbBuffers] = {};
+                u32 count = 0;
+                rc = serviceDispatchOut(&input, 9, count, // GetReleasedAudioInBuffersAuto
+                                        .buffer_attrs = {SfBufferAttr_HipcAutoSelect | SfBufferAttr_Out},
+                                        .buffers = {{tags, sizeof tags}});
+                if (R_FAILED(rc) || count > usbBuffers) {
+                    fail("the USB microphone stopped", hex(rc));
+                    return;
+                }
+                for (u32 j = 0; j < count; ++j) {
+                    size_t i = 0;
+                    while (i < usable && u64(uintptr_t(&slots[i].desc)) != tags[j])
+                        ++i;
+                    if (i == usable || !slots[i].queued) {
+                        fail("the USB microphone stopped");
+                        return;
+                    }
+                    UsbSlot &s = slots[i];
+                    s.queued = false;
+                    armDCacheFlush(s.desc.buffer, usbBytes); // what the service wrote, not stale cache
+                    takePcm(static_cast<const int16_t *>(s.desc.buffer), usbBytes / (sizeof(int16_t) * size_t(usbChannels)),
+                            usbChannels, 48000);
+                    if (R_FAILED(rc = submit(i))) {
+                        fail("the USB microphone stopped", hex(rc));
+                        return;
+                    }
+                }
+            }
+        });
+        return true;
+    }
+    void closeUsb() {
+        if (usbStarted)
+            serviceDispatch(&input, 2); // Stop
+        usbStarted = false;
+        if (allocated && inputUp && serviceIsActive(&input)) {
+            u8 pending = 0;
+            serviceDispatchOut(&input, 14, pending); // FlushAudioInBuffers
+        }
+        if (inputUp)
+            serviceClose(&input);
+        inputUp = false;
+        if (eventUp)
+            eventClose(&released);
+        eventUp = false;
+        for (size_t i = 0; i < allocated; ++i) {
+            tmemClose(&slots[i].mem);
+            slots[i] = {};
+        }
+        allocated = usable = 0;
+        if (managerUp)
+            serviceClose(&manager);
+        managerUp = false;
     }
 #endif
 
@@ -247,26 +488,29 @@ struct Microphone::Impl {
         stopping = false;
         detector.reset();
         head = tail = 0;
+        name.clear(), warning.clear();
     }
 };
 
 Microphone::Microphone() : impl(std::make_unique<Impl>()) {}
 Microphone::~Microphone() { close(); }
 std::vector<std::string> Microphone::devices() {
-    std::vector<std::string> out{""};
 #ifndef __SWITCH__
+    std::vector<std::string> out{""};
     if (!std::getenv("SWITCH_HERO_MIC_WAV"))
         for (int i = 0; i < SDL_GetNumAudioDevices(1); ++i)
             if (const char *n = SDL_GetAudioDeviceName(i, 1))
                 out.push_back(n);
-#endif
     return out;
+#else
+    return {"", "usb", "headset"};
+#endif
 }
 bool Microphone::open(const std::string &device) {
     if (active() && impl->device == device)
         return true;
     close();
-    impl->error.clear();
+    impl->fail({});
     impl->device = device;
     bool ok = false;
 #ifndef __SWITCH__
@@ -287,7 +531,16 @@ void Microphone::close() {
 }
 bool Microphone::active() const { return impl->detector != nullptr; }
 std::string Microphone::name() const { return impl->name; }
-std::string Microphone::error() const { return impl->error; }
+MicInput Microphone::kind() const { return impl->kind; }
+std::string Microphone::error() const {
+    std::lock_guard<std::mutex> lock(impl->problemMutex);
+    return impl->error;
+}
+std::string Microphone::errorCode() const {
+    std::lock_guard<std::mutex> lock(impl->problemMutex);
+    return impl->code;
+}
+std::string Microphone::warning() const { return impl->warning; }
 void Microphone::setGate(float dbfs) { impl->gate = dbfs; }
 void Microphone::drain(std::vector<PitchFrame> &out) {
     if (active())
