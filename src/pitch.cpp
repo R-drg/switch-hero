@@ -68,7 +68,7 @@ void PitchDetector::analyse(double time, std::vector<PitchFrame> &out) {
     hopEnergy = 0, hopSamples = 0;
     const double loud = std::pow(10.0, -40 / 10.0);
     if (energy > loud && energy > 8 * std::max(background, 1e-7) && time - lastOnset > .08)
-        f.onset = true, lastOnset = time;
+        f.onset = true, f.onsetLevel = float(10 * std::log10(energy)), lastOnset = time;
     background = background * .9 + energy * .1;
 
     const size_t start = written % size;

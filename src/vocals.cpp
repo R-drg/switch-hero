@@ -484,7 +484,7 @@ void VocalSession::sing(const SungFrame &f) {
     }
     // A loud sound between phrases deploys overdrive, as clapping into the mic
     // does in the originals; never one a percussion section is asking for.
-    if (!nearPercussion && f.level >= deployLevel && betweenPhrases(f.time) && !powerActive && power >= .5) {
+    if (!nearPercussion && f.onsetLevel >= deployLevel && betweenPhrases(f.time) && !powerActive && power >= .5) {
         activate();
         deployedAt = f.time;
     }
