@@ -11,6 +11,7 @@
 - What a chart weighs, at every difficulty, is kept in `weights.cache` beside
   the song list, so a later career (at any difficulty) reads only charts that
   are new or changed.
+- The "building the setlists" notice counts the charts read so far.
 
 ## 0.4.1
 

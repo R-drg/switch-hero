@@ -66,8 +66,9 @@ from those by their real weights. Smaller libraries, and libraries where most
 songs have no `diff_guitar`, have every chart read. What was read is kept in
 `weights.cache` beside the song-list cache (`sd:/switch/switch-hero/`), so a later
 career, at any difficulty, only reads charts that are new or changed (another
-size or modification time, or files added to or removed from the folder).
-Deleting the file is safe: the charts are read again.
+size or modification time, or files added to or removed from the folder). The
+loading notice counts the charts as they are read. Deleting the file is safe: the
+charts are read again.
 
 **Rival duels.** After the encore of the club, the festival and the stadium, a
 rival waits: Dona Rubi (a blues queen with a resonator), Viktor Kade (a shredder
