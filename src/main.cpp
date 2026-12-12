@@ -1403,9 +1403,10 @@ int main(int argc, char **argv) {
             std::cerr << "Switch Hero: RomFS unavailable; falling back to sdmc fonts\n";
         const std::string home = "sdmc:/switch/switch-hero";
         fs::path root = home + "/songs", config = home + "/settings.cfg", scoresPath = home + "/scores.cfg", careerPath = home + "/career.cfg",
-                 bandPath = home + "/band.cfg", libraryPath = home + "/library.cache";
+                 bandPath = home + "/band.cfg", libraryPath = home + "/library.cache", weightsPath = home + "/weights.cache";
 #else
-        fs::path root = "songs", config = "settings.cfg", scoresPath = "scores.cfg", careerPath = "career.cfg", bandPath = "band.cfg", libraryPath = "library.cache";
+        fs::path root = "songs", config = "settings.cfg", scoresPath = "scores.cfg", careerPath = "career.cfg", bandPath = "band.cfg", libraryPath = "library.cache",
+                 weightsPath = "weights.cache";
 #endif
         bool inspect = false, smoke = false, smokeGuitar = false, smokeVideo = false, timing = false, checkGemsOnly = false;
         std::string bakeGemsTo;
@@ -2178,12 +2179,17 @@ int main(int argc, char **argv) {
         };
         // Setlists for a new (or rebuilt) career; a band career saves its boss's
         // song for the Inferno instead of a venue.
-        // Weighing the setlists reads every chart in the library, which takes
-        // seconds on a big card: tiersJob() gathers what that needs on the main
-        // thread and returns the slow part, which touches nothing shared and so
-        // can run on a loader thread behind a loading notice.
+        // Weighing the setlists reads charts from the card (a few hundred on a
+        // big library the first time; weights.cache keeps them after that):
+        // tiersJob() gathers what that needs on the main thread and returns the
+        // slow part, which touches nothing shared but `setlistCount`, so it can
+        // run on a loader thread behind a loading notice that counts the charts.
+        struct SetlistCount {
+            std::atomic<size_t> read{0}, total{0};
+        };
+        std::shared_ptr<SetlistCount> setlistCount;
         auto tiersJob = [&](int difficulty) {
-            std::vector<std::pair<fs::path, std::pair<std::string, std::string>>> pool;
+            std::vector<career::SetlistSong> pool;
             // Band careers and Expert careers end in the Inferno, against Lived.
             const bool inferno = bandCareer || difficulty == 3;
             career::Gig boss;
@@ -2191,9 +2197,22 @@ int main(int argc, char **argv) {
                 boss = bossSong({});
             for (const auto &e : entries)
                 if (e.error.empty() && (boss.folder.empty() || e.folder.filename().string() != boss.folder))
-                    pool.push_back({e.folder, {e.name, e.artist}});
-            return [pool = std::move(pool), boss, inferno, difficulty]() mutable {
-                auto tiers = career::buildSetlists(pool, difficulty);
+                    pool.push_back({e.folder, e.name, e.artist});
+            auto count = setlistCount = std::make_shared<SetlistCount>();
+            const fs::path cachePath = smoke ? fs::path() : weightsPath;
+            return [pool = std::move(pool), boss, inferno, difficulty, count, cachePath]() mutable {
+                career::WeightCache weights = cachePath.empty() ? career::WeightCache{} : career::loadWeightCache(cachePath);
+                const auto before = weights;
+                auto tiers = career::buildSetlists(pool, difficulty, &weights, [&](size_t read, size_t total) {
+                    count->total = total, count->read = read;
+                });
+                if (!cachePath.empty() && weights != before) {
+                    try {
+                        career::saveWeightCache(cachePath, weights);
+                    } catch (const std::exception &e) {
+                        SDL_Log("Switch Hero: %s", e.what());
+                    }
+                }
                 if (inferno && !tiers.empty()) {
                     // Without the boss's own song, the heaviest chart dealt.
                     if (boss.folder.empty())
@@ -6705,12 +6724,20 @@ int main(int argc, char **argv) {
                 rect(0, 318, W, 2, alpha(ink::acid, .8f * in));
                 rect(0, 400, W, 2, alpha(ink::acid, .8f * in));
                 auto label = stencil(40, ink::chrome, {150, 156, 172, 255});
-                label.align = Align::Center;
-                const std::string what = tr(tiersBuilding.valid() ? "BUILDING THE SETLISTS" : "LOADING");
-                text(640, 334, what, label);
-                // The dots count beside the label, so it stays put.
+                std::string what = tr("LOADING"), widest;
+                if (tiersBuilding.valid()) {
+                    // How many charts are read so far, once it is known how many need reading.
+                    const size_t total = setlistCount ? setlistCount->total.load() : 0;
+                    what = total ? tr("BUILDING THE SETLISTS  {} / {}", std::min(setlistCount->read.load(), total), total)
+                                 : tr("BUILDING THE SETLISTS");
+                    if (total)
+                        widest = tr("BUILDING THE SETLISTS  {} / {}", total, total);
+                }
+                // Placed by its widest form and the dots beside it, so it stays put while it counts.
+                const float left = 640 - measure(widest.empty() ? what : widest, Face::Stencil, 40) / 2;
                 label.align = Align::Left;
-                text(640 + measure(what, Face::Stencil, 40) / 2 + 6, 334, std::string(size_t(ui * 3) % 4, '.'), label);
+                text(left, 334, what, label);
+                text(left + measure(what, Face::Stencil, 40) + 6, 334, std::string(size_t(ui * 3) % 4, '.'), label);
             }
             // Quick fade whenever the screen changes.
             if (const float fade = decay(ui - screenChangedAt, .22); fade > 0)
@@ -6748,6 +6775,20 @@ int main(int argc, char **argv) {
             if (const char *open = std::getenv("SWITCH_HERO_OPEN"); open && !smoke) {
                 static int frames = 0;
                 const std::string o = open;
+                if (o == "building") {
+                    // The notice while a new Expert career's setlists are dealt
+                    // (SWITCH_HERO_OPEN=building), shot once a third of the
+                    // charts to read are read. Start without weights.cache.
+                    if (frames == 0 && (screen == Screen::Main || screen == Screen::Language)) {
+                        screen = Screen::Career, careerSetup = 3, careerBand = career::bandName(careerSeed);
+                        tiersForNew = true, busySince = now() - 1;
+                        tiersBuilding = std::async(std::launch::async, [job = tiersJob(careerSetup)]() mutable { return job(); });
+                    }
+                    if (setlistCount && setlistCount->total && setlistCount->read * 3 >= setlistCount->total && !shot.empty()) {
+                        screenshot(shot);
+                        running = false;
+                    }
+                }
                 if (frames == 0 && (screen == Screen::Main || screen == Screen::Language) &&
                     (o == "band" || o == "bandsetup" || o == "battle" || o == "multi")) {
                     // Band career, battles and band play, for screenshots:
@@ -6872,10 +6913,10 @@ int main(int argc, char **argv) {
                         careerSetup = std::getenv("SWITCH_HERO_ROW") ? std::atoi(std::getenv("SWITCH_HERO_ROW")) : 2, careerBand = career::bandName(careerSeed);
                     } else {
                         if (!career.active) {
-                            std::vector<std::pair<fs::path, std::pair<std::string, std::string>>> pool;
+                            std::vector<career::SetlistSong> pool;
                             for (const auto &e : entries)
                                 if (e.error.empty())
-                                    pool.push_back({e.folder, {e.name, e.artist}});
+                                    pool.push_back({e.folder, e.name, e.artist});
                             career.tiers = career::buildSetlists(pool, career.difficulty);
                             career.active = !career.tiers.empty(), career.band = career::bandName(careerSeed);
                             career.cash = 1850;

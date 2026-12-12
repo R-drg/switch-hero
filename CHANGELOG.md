@@ -1,4 +1,18 @@
 # Changelog
+## Unreleased
+
+### Performance
+- Building a career's setlists no longer reads every chart in the library.
+  Songs are ordered by the guitar difficulty in their song.ini, songs marked as
+  having no guitar part are skipped unread, and on a library of more than 220
+  songs only 165 charts spread over that order are read; the venues are dealt
+  from those by how hard their charts really are. Smaller libraries, and those
+  mostly without song.ini ratings, still read every chart.
+- What a chart weighs, at every difficulty, is kept in `weights.cache` beside
+  the song list, so a later career (at any difficulty) reads only charts that
+  are new or changed.
+- The "building the setlists" notice counts the charts read so far.
+
 ## 0.4.1
 
 Smoother song starts, a lighter stage and a cleaner main menu. It passes the
