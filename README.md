@@ -53,6 +53,23 @@ and the crowd grows with it. New stars earn cash for a shop of guitar finishes,
 jackets and fire columns, previewed live on stage. Career stars come from the
 same records as Quickplay, so nothing you have already played is lost.
 
+**How the setlists are dealt.** Songs are weighed by the guitar chart they will
+be played on at the career's difficulty (notes per second, the densest run and
+how many chords), not by the charter's rating, and the places are spread from the
+lightest chart to the heaviest, each venue closing on its heaviest. Reading
+every chart takes long on a big library, so a library of more than 220 songs has
+only 165 charts read: the songs are ordered by the guitar difficulty in their
+`song.ini` (`diff_guitar`), songs marked as having no guitar part (`-1`) are left
+out unread, and three songs for each place of the longest career are taken evenly
+along that order (the same ones at every difficulty); the venues are then dealt
+from those by their real weights. Smaller libraries, and libraries where most
+songs have no `diff_guitar`, have every chart read. What was read is kept in
+`weights.cache` beside the song-list cache (`sd:/switch/switch-hero/`), so a later
+career, at any difficulty, only reads charts that are new or changed (another
+size or modification time, or files added to or removed from the folder). The
+loading notice counts the charts as they are read. Deleting the file is safe: the
+charts are read again.
+
 **Rival duels.** After the encore of the club, the festival and the stadium, a
 rival waits: Dona Rubi (a blues queen with a resonator), Viktor Kade (a shredder
 with a double-neck) and MK-77 (a robot). It is one on one: the band clears the

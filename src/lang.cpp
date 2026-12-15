@@ -52,6 +52,7 @@ const std::tuple<const char *, const char *, const char *> translationTable[] = 
     {"from the garage to the stadium", "da garagem ao estádio", "del garaje al estadio"},
     {"Band name", "Nome da banda", "Nombre de la banda"},
     {"BUILDING THE SETLISTS", "MONTANDO OS SETLISTS", "ARMANDO LOS SETLISTS"},
+    {"BUILDING THE SETLISTS  {} / {}", "MONTANDO OS SETLISTS  {} / {}", "ARMANDO LOS SETLISTS  {} / {}"},
     {"LOADING", "CARREGANDO", "CARGANDO"},
     {"VIDEO", "VÍDEO", "VÍDEO"},
     {"Add some songs first: the career builds its setlists from your library", "Adicione músicas primeiro: a carreira monta os setlists com a sua biblioteca", "Añade canciones primero: la carrera arma sus setlists con tu biblioteca"},
