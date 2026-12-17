@@ -89,6 +89,15 @@ int main(int argc, char **argv) {
             if (a.position() <= .05)
                 throw std::runtime_error("Preview clock did not advance");
             a.stop();
+            // Karaoke turns down the song's vocals stems; a song with one mixed
+            // file has none, so there is nothing to turn down.
+            a.load(loadSong(root / "stems"));
+            if (!a.hasVocalStem())
+                throw std::runtime_error("vocals stems are not recognised");
+            a.load(song);
+            if (a.hasVocalStem())
+                throw std::runtime_error("a single mixed stem is not a vocals stem");
+            a.stop();
         }
         SDL_Quit();
         std::cout << tested << " codecs and playback/pause/restart passed\n";

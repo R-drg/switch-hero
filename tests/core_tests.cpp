@@ -205,6 +205,8 @@ int main(int argc, char **argv) {
             check(cleanSyllable("Hel-", join) == "Hel" && join, "a trailing dash joins the next syllable");
             check(cleanSyllable("lo#", join) == "lo" && !join, "pitch markers are dropped");
             check(cleanSyllable("well=", join) == "well-" && join, "an equals sign shows a hyphen");
+            check(cleanSyllable("gui-#", join) == "gui" && join, "a dash before a talkie marker still joins");
+            check(cleanSyllable("well=^", join) == "well-" && join, "so does an equals sign");
             check(cleanSyllable("+", join).empty(), "a slide shows nothing");
             check(cleanSyllable("<color=#f00>red</color>", join) == "red", "rich text tags are dropped");
             const fs::path dir = root / "lyrics-test";

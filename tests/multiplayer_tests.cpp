@@ -161,6 +161,39 @@ int main() {
             m.outRules(2, false);
             check(m.isOut(1), "and star power does not bring them back");
         }
+        {
+            // A singer is a member of the band like a player: in the band meter,
+            // out when their meter runs dry, saved by a bandmate's star power,
+            // saving others with their overdrive, and in the standings.
+            Song sung = song;
+            auto &lead = sung.vocals[LeadVocals];
+            VocalNote n;
+            n.time = 1, n.end = 2, n.pitch = 60, n.phrase = 0;
+            lead.notes.push_back(n);
+            lead.phrases.push_back({0, 0, .5, 2.5, true});
+            std::vector<const Track *> tracks(2, &sung.tracks[0]);
+            MultiSession m(sung, tracks, 1);
+            m.addSinger(sung, LeadVocals, 3);
+            m.band = true;
+            check(m.size() == 2 && m.members() == 3 && m.singers.front().noFail, "a singer joins as a third member");
+            m[0].meter = .9, m[1].meter = .6, m.singers[0].meter = 0;
+            near(m.bandMeter(), .5, "the band meter averages the singer in");
+            m.outRules(1, true);
+            check(m.isOut(2) && !m.isOut(0) && m.standing() == 2, "a singer with an empty meter is out");
+            m[0].power = .5, m[0].activate();
+            m.outRules(1.1, true);
+            check(!m.isOut(2) && std::abs(m.singers[0].meter - MultiSession::reviveMeter) < 1e-9,
+                  "a guitarist's star power brings the singer back");
+            m[1].meter = 0;
+            m.outRules(1.2, true);
+            check(m.isOut(1), "a guitarist runs dry");
+            m.singers[0].power = .5, m.singers[0].activate();
+            m.outRules(1.3, true);
+            check(!m.isOut(1), "and the singer's overdrive saves them");
+            m.singers[0].score = 1e6;
+            const auto board = m.standings();
+            check(board.size() == 3 && board[0].player == 2 && board[0].rank == 1, "the singer is in the standings");
+        }
         std::cout << checks << " multiplayer checks passed\n";
         return 0;
     } catch (const std::exception &e) {
