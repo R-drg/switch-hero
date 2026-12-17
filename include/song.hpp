@@ -34,6 +34,10 @@ struct Track {
     std::vector<Note> notes;
     std::vector<Phrase> phrases;
     std::vector<Phrase> solos; // guitar solo ranges, scored with a bonus
+    // Rock Band's Big Rock Ending: MIDI notes 120-124 on the part, from the
+    // [coda] event when the chart has one. Empty (end <= start) when there is
+    // none; the notes under it still play as ordinary notes.
+    Phrase bre{};
 };
 // A named stretch of the song ("Verse 1", "Guitar Solo"), from the chart's
 // section markers. Practice mode loops them; the results break down by them.

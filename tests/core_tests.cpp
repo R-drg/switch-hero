@@ -2,6 +2,7 @@
 #include "lang.hpp"
 #include "library.hpp"
 #include "scores.hpp"
+#include "timeline.hpp"
 #include <algorithm>
 #include <fstream>
 #include <cmath>
@@ -273,6 +274,101 @@ int main(int argc, char **argv) {
             check(mid.lyrics.size() == 1 && mid.lyrics[0].line() == "Hello world", "MIDI lyrics, minus stage directions");
             near(mid.lyrics[0].endTime, 1, "MIDI phrase from note 105");
             fs::remove_all(dir);
+        }
+        {
+            // The Big Rock Ending: notes 120-124 on the part, from [coda] when
+            // the chart has one, even when EVENTS comes after the part.
+            auto vlq = [](uint32_t v) {
+                std::string out(1, char(v & 127));
+                while (v >>= 7)
+                    out.insert(out.begin(), char((v & 127) | 128));
+                return out;
+            };
+            auto meta = [&](uint32_t delta, int type, const std::string &text) {
+                return vlq(delta) + char(0xff) + char(type) + vlq(uint32_t(text.size())) + text;
+            };
+            auto note = [&](uint32_t delta, bool on, int pitch) {
+                return vlq(delta) + char(on ? 0x90 : 0x80) + char(pitch) + char(on ? 100 : 0);
+            };
+            auto track = [](const std::string &events) {
+                const std::string body = events + std::string("\x00\xff\x2f\x00", 4);
+                const uint32_t n = uint32_t(body.size());
+                return std::string("MTrk") + char(n >> 24) + char(n >> 16) + char(n >> 8) + char(n) + body;
+            };
+            std::string lanes = note(0, true, 96) + note(96, false, 96) + note(864, true, 120);
+            for (int p = 121; p <= 124; ++p)
+                lanes += note(0, true, p);
+            lanes += note(960, false, 120);
+            for (int p = 121; p <= 124; ++p)
+                lanes += note(0, false, p);
+            const std::string guitar = meta(0, 3, "PART GUITAR") + lanes;
+            const fs::path dir = root / "bre-test";
+            auto load = [&](const std::string &events) {
+                fs::remove_all(dir);
+                fs::create_directories(dir);
+                std::ofstream(dir / "song.ogg") << "x";
+                std::ofstream(dir / "notes.mid", std::ios::binary)
+                    << std::string("MThd\x00\x00\x00\x06\x00\x01\x00\x03\x00\xc0", 14) +
+                           track(meta(0, 0x51, std::string("\x07\xa1\x20", 3))) + track(guitar) + track(events);
+                return loadSong(dir);
+            };
+            auto coda = load(meta(0, 3, "EVENTS") + meta(0, 1, "[prc_verse_1]") + meta(1056, 1, "[coda]"));
+            check(coda.tracks.size() == 1 && coda.tracks[0].bre.start == 1056 && coda.tracks[0].bre.end == 1920,
+                  "the Big Rock Ending runs from [coda] to the end of its lanes");
+            check(coda.sections.size() == 1 && coda.sections[0].name == "Verse 1", "[coda] is not a section");
+            auto lanesOnly = load(meta(0, 3, "EVENTS") + meta(0, 1, "[prc_verse_1]"));
+            check(lanesOnly.tracks[0].bre.start == 960 && lanesOnly.tracks[0].bre.end == 1920,
+                  "without [coda], the Big Rock Ending is its lanes");
+            fs::remove_all(dir);
+        }
+        {
+            // The progress bar's timeline at 120 BPM (384 ticks a second): star
+            // phrases and solos with notes in the part, the Big Rock Ending,
+            // breaks after sustains end and around the ending, and sections.
+            Song s;
+            s.tempos = {{0, 120, 0}};
+            Track t;
+            auto tick = [](double seconds) { return Tick(seconds * 384); };
+            auto add = [&](double time, double end = -1, int phrase = -1, int solo = -1) {
+                Note n;
+                n.tick = tick(time), n.time = time, n.mask = 1, n.phrase = phrase, n.solo = solo;
+                n.end[0] = end < 0 ? time : end;
+                t.notes.push_back(n);
+            };
+            add(2), add(3), add(4, 6); // a sustain: the rest starts when it ends
+            add(12, -1, 0), add(13, -1, 0, 0), add(14, -1, -1, 0), add(15);
+            add(30), add(40), add(45), add(52); // 40 and 45 under the ending
+            t.phrases = {{tick(12), tick(13.5)}, {tick(20), tick(22)}}; // the second has no notes
+            t.solos = {{tick(13), tick(14)}, {tick(25), tick(27)}};
+            t.bre = {tick(38), tick(50)};
+            s.sections = {{tick(1), 1, "Intro"}, {tick(12), 12, "Verse"}, {tick(38), 38, "Ending"}};
+            const auto tl = buildTimeline(s, t, 60);
+            auto same = [](const std::vector<Span> &got, const std::vector<Span> &want) {
+                if (got.size() != want.size())
+                    return false;
+                for (size_t i = 0; i < got.size(); ++i)
+                    if (std::abs(got[i].start - want[i].start) > 1e-6 || std::abs(got[i].end - want[i].end) > 1e-6)
+                        return false;
+                return true;
+            };
+            near(tl.length, 60, "the timeline runs as long as the song");
+            check(same(tl.overdrive, {{12, 13.5}}) && same(tl.solos, {{13, 14}}),
+                  "star phrases and solos with notes in the part");
+            near(tl.bre.start, 38, "the ending starts with its lanes");
+            near(tl.bre.end, 50, "the ending ends with its lanes");
+            check(same(tl.breaks, {{6, 12}, {15, 30}, {30, 38}, {52, 60}}),
+                  "breaks of five seconds or more, after sustains, cut at the ending, and to the song's end");
+            check(tl.sectionAt(.5) == -1 && tl.sectionAt(1) == 0 && tl.sectionAt(11.9) == 0 && tl.sectionAt(12) == 1 &&
+                      tl.sectionAt(59) == 2,
+                  "the section being played");
+            const auto shortAudio = buildTimeline(s, t, 50);
+            near(shortAudio.length, 52, "the timeline outlasts audio that ends before the last note");
+            check(same(shortAudio.breaks, {{6, 12}, {15, 30}, {30, 38}}), "no break after a last note that ends it");
+            Track plain;
+            plain.notes = {t.notes[0]};
+            const auto none = buildTimeline(s, plain, 3);
+            check(none.overdrive.empty() && none.solos.empty() && none.breaks.empty() && none.bre.end <= none.bre.start,
+                  "a part with nothing to mark");
         }
         {
             // The walk: a folder that cannot be read is skipped, not the end of
