@@ -2260,7 +2260,7 @@ int main(int argc, char **argv) {
                 boss = bossSong({});
             for (const auto &e : entries)
                 if (e.error.empty() && (boss.folder.empty() || e.folder.filename().string() != boss.folder))
-                    pool.push_back({e.folder, e.name, e.artist});
+                    pool.push_back({e.folder, e.name, e.artist, e.guitarDifficulty}); // the song list's cached rating
             auto count = setlistCount = std::make_shared<SetlistCount>();
             const fs::path cachePath = smoke ? fs::path() : weightsPath;
             return [pool = std::move(pool), boss, inferno, difficulty, count, cachePath]() mutable {
@@ -7071,7 +7071,7 @@ int main(int argc, char **argv) {
                             std::vector<career::SetlistSong> pool;
                             for (const auto &e : entries)
                                 if (e.error.empty())
-                                    pool.push_back({e.folder, e.name, e.artist});
+                                    pool.push_back({e.folder, e.name, e.artist, e.guitarDifficulty});
                             career.tiers = career::buildSetlists(pool, career.difficulty);
                             career.active = !career.tiers.empty(), career.band = career::bandName(careerSeed);
                             career.cash = 1850;

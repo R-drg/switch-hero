@@ -29,6 +29,8 @@
   and star counts). The cursor skips the headers, the top group's header stays
   pinned, and left/right jump between groups. Titles and artists sort without
   a leading "The", accents or punctuation.
+- A career's setlists take each song's guitar difficulty from the song list
+  cache instead of opening its song.ini again.
 
 ## 0.4.1
 
