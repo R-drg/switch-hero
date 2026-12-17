@@ -79,18 +79,44 @@ struct Song {
     // seconds. Positive skips into the video; negative holds it back.
     fs::path video;
     double videoStart = 0;
+    // song.ini's tags mark this recording as a cover, not the original
+    // ("tags = cover"); the artist is then credited as made famous by.
+    bool cover = false;
     std::vector<std::string> warnings;
     double seconds(Tick tick) const;
     double tickAt(double seconds) const;
 };
 std::string lower(std::string s);
 std::string trim(std::string s);
+// Whether song.ini's tags, a list split by commas or spaces in any case,
+// hold `tag`: "Live, COVER" holds "cover".
+bool hasTag(const std::string &tags, const std::string &tag);
 // A chart's section label as a player reads it: "section verse_1a" and Rock
 // Band's "prc_verse_1a" both become "Verse 1a".
 std::string prettySection(std::string raw);
 // The stretches practice mode offers: the chart's sections, or when it names
 // none, chunks of eight measures ("Part 1", "Part 2", ...) so every song has some.
 std::vector<Section> practiceSections(const Song &song);
+// The song list's track details, from song.ini (or a .chart's [Song] block),
+// colour tags stripped. Anything the song doesn't give is empty.
+struct SongDetails {
+    std::string album, year, genre, charter;
+    std::string length; // "m:ss": song.ini's song_length, else where the chart ends
+    // The game or pack the song comes from, named by song.ini's `icon` id
+    // ("rb3dlc" is "Rock Band 3 DLC"). Empty for an id the list doesn't know.
+    std::string source;
+};
+SongDetails songDetails(const Song &song);
+// The year in a year field: its first four digits in a row, so "1985",
+// ", 1985" (how .chart files write it) and "1985-06-01" all give "1985".
+// Empty when there is no such run.
+std::string releaseYear(const std::string &raw);
+// The details as labelled rows, top to bottom, leaving out the empty ones.
+// The labels are English, to be translated where they are drawn.
+std::vector<std::pair<const char *, std::string>> detailRows(const SongDetails &details);
+// The album, year and genre on one line, for where rows don't fit:
+// "Album (1985)  /  Genre", leaving out what is missing.
+std::string detailLine(const SongDetails &details);
 Song loadSong(const fs::path &folder);
 // Title and artist only, without parsing the chart: song libraries can hold
 // hundreds of songs and the list needs nothing else to draw.

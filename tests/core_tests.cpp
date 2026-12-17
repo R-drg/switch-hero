@@ -2,6 +2,7 @@
 #include "lang.hpp"
 #include "library.hpp"
 #include "scores.hpp"
+#include "sources.hpp"
 #include <algorithm>
 #include <fstream>
 #include <cmath>
@@ -139,6 +140,65 @@ int main(int argc, char **argv) {
             check(!chunks.empty() && chunks[0].name == "Part 1" && chunks[0].tick == 0,
                   "songs without sections still offer practice chunks");
             check(practiceSections(a).size() == 2, "named sections are used for practice");
+        }
+        {
+            // The song list's track details.
+            check(releaseYear("1985") == "1985" && releaseYear(", 1985") == "1985" &&
+                      releaseYear("1985-06-01") == "1985" && releaseYear("06/01/1985") == "1985" &&
+                      releaseYear("'85") == "" && releaseYear("") == "",
+                  "the year is the first four digits in a row");
+            Song s;
+            s.duration = 61.9;
+            s.metadata = {{"album", "<color=#ff0000>Debut</color> Album"}, {"year", ", 1999"}, {"genre", " Rock "},
+                          {"frets", "Someone"}, {"song_length", "185500"}};
+            auto d = songDetails(s);
+            check(d.album == "Debut Album" && d.year == "1999" && d.genre == "Rock" && d.charter == "Someone",
+                  "details are read from the metadata, tags stripped, frets standing in for charter");
+            check(d.length == "3:05", "song_length is the length");
+            check(detailLine(d) == "Debut Album (1999)  /  Rock", "details on one line");
+            const auto rows = detailRows(d);
+            check(rows.size() == 5 && std::string(rows[0].first) == "album" && rows[4].second == "Someone",
+                  "detail rows in order");
+            s.metadata = {{"charter", "Charter"}, {"frets", "Someone"}, {"song_length", "0"}, {"year", "n/a"}};
+            d = songDetails(s);
+            check(d.charter == "Charter" && d.length == "1:01" && d.year.empty(),
+                  "charter wins over frets; without song_length the chart's end is the length");
+            check(detailLine(d).empty() && detailRows(d).size() == 2 && std::string(detailRows(d)[0].first) == "length",
+                  "missing details are left out");
+            d.year = "2001";
+            check(detailLine(d) == "2001", "a year on its own");
+            // song.ini's icon names the song's source.
+            check(sourceName("rb3dlc") == "Rock Band 3 DLC" && sourceName("RB3DLC") == "Rock Band 3 DLC" &&
+                      sourceName("GhWt") == "Guitar Hero: World Tour" && sourceName("custom") == "Custom" &&
+                      sourceName("my-own-icon").empty() &&
+                      sourceName("").empty(),
+                  "source names, any case; unknown ids have none");
+            s.metadata = {{"icon", "RB1DLC"}};
+            check(songDetails(s).source == "Rock Band 1 DLC" && detailRows(songDetails(s)).back().second == "Rock Band 1 DLC",
+                  "the source is the last detail row");
+            s.metadata = {{"icon", "someones-pack"}};
+            check(songDetails(s).source.empty(), "an unknown icon shows no source");
+            s.metadata.clear();
+            check(songDetails(s).source.empty(), "no icon, no source");
+        }
+        {
+            // song.ini's tags: a cover credits the artist as made famous by.
+            check(hasTag("cover", "cover") && hasTag("Live, COVER", "cover") && hasTag("live cover", "Cover") &&
+                      hasTag(" cover ,", "cover"),
+                  "tags are split by commas or spaces, in any case");
+            check(!hasTag("", "cover") && !hasTag("covers", "cover") && !hasTag("discover, live", "cover") &&
+                      !hasTag("cover", ""),
+                  "only a whole tag counts");
+            const fs::path dir = root / "cover-test";
+            fs::remove_all(dir);
+            fs::create_directories(dir);
+            std::ofstream(dir / "song.ogg") << "x";
+            std::ofstream(dir / "notes.chart") << "[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = B 120000\n}\n"
+                                                  "[ExpertSingle]\n{\n  0 = N 0 0\n}\n";
+            check(!loadSong(dir).cover, "no tags, not a cover");
+            std::ofstream(dir / "song.ini") << "[song]\nname = Song\nartist = The Band\ntags = live, Cover\n";
+            check(loadSong(dir).cover, "tags = cover marks a cover");
+            fs::remove_all(dir);
         }
         {
             // A solo pays a flat bonus per note hit when its last note is judged.
