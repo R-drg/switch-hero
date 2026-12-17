@@ -9,6 +9,8 @@
 #include <sys/stat.h>
 
 namespace fret::career {
+// The song list's cached rating is passed straight in (main.cpp's tiersJob).
+static_assert(career::noGuitar == SongBrief::NoGuitar && career::unrated == SongBrief::Unrated);
 namespace {
 std::string lower(std::string s) {
     for (auto &c : s)

@@ -36,6 +36,132 @@ int main(int argc, char **argv) {
         check(jumpLetter(sortKey("the Offspring")) == 'O' && jumpLetter("3 doors") == '#' && jumpLetter("") == '#',
               "jump letters");
         {
+            // The song search ignores case, accents and punctuation, and finds a
+            // song when every word turns up in its title, artist or album.
+            check(searchFold("Mötley Crüe") == "motley crue" && searchFold("AC/DC") == "acdc" &&
+                      searchFold("  Don\u2019t <color=#f00>Stop</color>  Me ") == "dont stop me" &&
+                      searchFold("\u00c6ROSMITH \u0152uvre \u0141\u00f3d\u017a") == "aerosmith oeuvre lodz",
+                  "search text is folded");
+            std::vector<LibraryEntry> list(4);
+            list[0].name = "Shout at the Devil", list[0].artist = "Mötley Crüe", list[0].album = "Shout at the Devil";
+            list[1].name = "Highway to Hell", list[1].artist = "AC/DC", list[1].album = "Highway to Hell";
+            list[2].name = "(Don't Fear) The Reaper", list[2].artist = "Blue Öyster Cult";
+            list[2].album = "Agents of Fortune";
+            list[3].name = "Ace of Spades", list[3].artist = "Motörhead", list[3].album = "Ace of Spades";
+            using Found = std::vector<size_t>;
+            check(searchLibrary(list, "motley") == Found{0} && searchLibrary(list, "MÖTLEY") == Found{0},
+                  "case and accents are ignored");
+            check(searchLibrary(list, "mot") == Found{0, 3}, "part of a word is enough");
+            check(searchLibrary(list, "acdc") == Found{1} && searchLibrary(list, "ac/dc") == Found{1},
+                  "punctuation is ignored");
+            check(searchLibrary(list, "fortune oyster") == Found{2} && searchLibrary(list, "dont fear") == Found{2},
+                  "words match in any order and any field, albums included");
+            check(searchLibrary(list, "devil hell").empty(), "every word must be found");
+            check(searchLibrary(list, "").size() == 4 && searchLibrary(list, " ?! ").size() == 4,
+                  "a search with no words finds every song");
+        }
+        {
+            // Sorting and grouping the song list: every order puts its groups in
+            // a fixed order, songs within them by title (or year, or length),
+            // and the list draws a header over each group.
+            auto song = [](const char *name, const char *artist) {
+                LibraryEntry e;
+                e.name = name, e.artist = artist;
+                return e;
+            };
+            auto header = [](const ListGroup &g) {
+                const auto at = g.label.find("{}");
+                return at == std::string::npos ? g.label : g.label.substr(0, at) + g.arg + g.label.substr(at + 2);
+            };
+            check(header(listGroup(song("The Wall", ""), ListOrder::Title)) == "W" &&
+                      header(listGroup(song("(Don't Fear) The Reaper", ""), ListOrder::Title)) == "D" &&
+                      listGroup(song("3 Doors", ""), ListOrder::Title).rank <
+                          listGroup(song("Abc", ""), ListOrder::Title).rank,
+                  "titles group by first letter, a leading the and punctuation aside, digits first");
+            const auto who = listGroup(song("x", "The Who"), ListOrder::Artist);
+            check(header(who) == "The Who" && who.letter == 'W' &&
+                      listGroup(song("y", "the who"), ListOrder::Artist) == who &&
+                      listGroup(song("z", ""), ListOrder::Artist).rank > who.rank &&
+                      header(listGroup(song("z", ""), ListOrder::Artist)) == "Unknown artist",
+                  "artists group by name and jump by first letter; no artist goes last");
+            LibraryEntry e = song("x", "y");
+            e.year = 1994;
+            check(header(listGroup(e, ListOrder::Year)) == "1990s", "years group by decade");
+            e.year = 0;
+            check(header(listGroup(e, ListOrder::Year)) == "Unknown year", "no year");
+            e.genre = "Classic Rock";
+            LibraryEntry f = e;
+            f.genre = "classic  rock";
+            check(listGroup(e, ListOrder::Genre) == listGroup(f, ListOrder::Genre) &&
+                      header(listGroup(e, ListOrder::Genre)) == "Classic Rock",
+                  "genres group whatever their case and spacing");
+            e.icon = "rb3dlc", f.icon = "RB3_DLC";
+            check(header(listGroup(e, ListOrder::Source)) == "Rock Band 3 DLC" &&
+                      listGroup(e, ListOrder::Source) == listGroup(f, ListOrder::Source),
+                  "sources group by their name");
+            e.icon = "homemade", f.icon = "";
+            check(header(listGroup(e, ListOrder::Source)) == "homemade" &&
+                      header(listGroup(f, ListOrder::Source)) == "Unknown source" &&
+                      listGroup(f, ListOrder::Source).rank > listGroup(e, ListOrder::Source).rank,
+                  "an unknown source id is its own group; no id goes last");
+            std::vector<std::string> lengths;
+            for (int seconds : {179, 180, 300, 301, 0}) {
+                e.length = seconds;
+                lengths.push_back(header(listGroup(e, ListOrder::Length)));
+            }
+            check(lengths == std::vector<std::string>{"Under 3 minutes", "3-5 minutes", "3-5 minutes", "Over 5 minutes",
+                                                      "Unknown length"},
+                  "length buckets");
+            e.guitarDifficulty = 4, f.guitarDifficulty = SongBrief::NoGuitar;
+            LibraryEntry g = e;
+            g.guitarDifficulty = SongBrief::Unrated;
+            check(header(listGroup(e, ListOrder::Difficulty)) == "Difficulty 4 of 6" &&
+                      header(listGroup(f, ListOrder::Difficulty)) == "No guitar part" &&
+                      header(listGroup(g, ListOrder::Difficulty)) == "Not rated" &&
+                      listGroup(e, ListOrder::Difficulty).rank < listGroup(f, ListOrder::Difficulty).rank &&
+                      listGroup(f, ListOrder::Difficulty).rank < listGroup(g, ListOrder::Difficulty).rank,
+                  "difficulty groups, then songs without a guitar part, then unrated ones");
+            check(header(listGroup(e, ListOrder::Stars, 1)) == "1 star" &&
+                      header(listGroup(e, ListOrder::Stars, -1)) == "Not played" &&
+                      listGroup(e, ListOrder::Stars, 5).rank < listGroup(e, ListOrder::Stars, 0).rank &&
+                      listGroup(e, ListOrder::Stars, 0).rank < listGroup(e, ListOrder::Stars, -1).rank,
+                  "most stars first, songs never played last");
+
+            std::vector<LibraryEntry> lib = {song("Zebra", "B"), song("Apple", "B"), song("Mango", "A"),
+                                             song("Kiwi", "C")};
+            lib[0].year = 1991, lib[1].year = 1999, lib[2].year = 1991, lib[3].year = 0;
+            check(sortLibrary(lib, ListOrder::Year) == std::vector<size_t>{2, 0, 1, 3},
+                  "by decade, then year, then title, unknown years last");
+            check(sortLibrary(lib, ListOrder::Artist) == std::vector<size_t>{2, 1, 0, 3}, "by artist, then title");
+            check(sortLibrary(lib, ListOrder::Stars, {2, -1, 5, 2}) == std::vector<size_t>{2, 3, 0, 1},
+                  "by stars, then title");
+            const auto rows = listRows(lib, sortLibrary(lib, ListOrder::Artist), ListOrder::Artist);
+            std::vector<std::string> drawn;
+            for (const auto &r : rows)
+                drawn.push_back(r.header ? "[" + header(r.group) + "]" : lib[r.entry].name);
+            check(drawn == std::vector<std::string>{"[A]", "Mango", "[B]", "Apple", "Zebra", "[C]", "Kiwi"} &&
+                      rows[2].entry == 1,
+                  "a header over each group, carrying its first song");
+            check(listRows(lib, {0, 3}, ListOrder::Artist).size() == 4, "only groups with songs listed get a header");
+            // Rows: [A] Mango [B] Apple Zebra [C] Kiwi.
+            check(jumpTarget(rows, 4, true) == 5 && jumpTarget(rows, 6, true) == 0, "right: the next group, round the end");
+            check(jumpTarget(rows, 4, false) == 2 && jumpTarget(rows, 3, false) == 0 && jumpTarget(rows, 1, false) == 5,
+                  "left: this group's start, else the group before, round the start");
+            lib[1].artist = "Bb";
+            const auto letters = listRows(lib, sortLibrary(lib, ListOrder::Artist), ListOrder::Artist);
+            // Rows: [A] Mango [B] Zebra [Bb] Apple [C] Kiwi.
+            check(letters.size() == 8 && jumpTarget(letters, 1, true) == 2 && jumpTarget(letters, 2 + 3, true) == 6 &&
+                      jumpTarget(letters, 5, false) == 2,
+                  "artists jump by first letter");
+            ListOrder order = ListOrder::Title;
+            std::vector<ListOrder> cycle;
+            for (int i = 0; i < ListOrders; ++i)
+                cycle.push_back(order = nextListOrder(order));
+            check(cycle.back() == ListOrder::Title && cycle[0] == ListOrder::Artist && cycle[6] == ListOrder::Stars &&
+                      std::count(cycle.begin(), cycle.end(), ListOrder::Genre) == 1,
+                  "ZR steps through every order once");
+        }
+        {
             // Interface text: English passes through, Portuguese is looked up by
             // the English text, placeholders fill in order, unknown text is kept.
             using lang::tr;
@@ -332,11 +458,23 @@ int main(int argc, char **argv) {
             auto odd = first;
             odd[0].name = "Tab\there", odd[0].artist = "", odd[0].error = "";
             odd[1].error = "Broken\nchart";
+            odd[2].album = "Record", odd[2].genre = "Classic Rock", odd[2].icon = "rb3dlc";
+            odd[2].year = 1987, odd[2].length = 245, odd[2].guitarDifficulty = 4;
+            odd[3].guitarDifficulty = SongBrief::NoGuitar, odd[3].genre = "Pop\tRock";
             saveLibraryCache(cache, odd);
             auto back = loadLibraryCache(cache);
             check(back.size() == odd.size() && back[0].name == "Tab here" && back[0].artist.empty() &&
-                      back[1].error == "Broken chart" && back[2] == odd[2] && back[0].signature == odd[0].signature,
+                      back[1].error == "Broken chart" && back[2] == odd[2] && back[0].signature == odd[0].signature &&
+                      back[3].guitarDifficulty == SongBrief::NoGuitar && back[3].genre == "Pop Rock" &&
+                      back[4].guitarDifficulty == odd[4].guitarDifficulty,
                   "the library cache round-trips");
+            {
+                // A cache an older version wrote is thrown away; the card is read again.
+                std::ofstream old(cache, std::ios::trunc);
+                old << "switch-hero library 1\n1f\t" << root.string() << "/chart\tTitle\tArtist\t\t1\n";
+            }
+            check(loadLibraryCache(cache).empty(), "a cache from an older version is ignored");
+            saveLibraryCache(cache, odd);
             {
                 std::ofstream damaged(cache, std::ios::app);
                 damaged << "not a valid line\n";
@@ -344,6 +482,32 @@ int main(int argc, char **argv) {
             check(loadLibraryCache(cache).empty() && loadLibraryCache(root / "missing.cache").empty(),
                   "a damaged or missing cache is ignored");
             fs::remove(cache);
+        }
+        {
+            // What the list searches and groups by comes from song.ini, or from
+            // the chart's header without one, and never from the notes.
+            const fs::path dir = root / "brief-test";
+            fs::remove_all(dir);
+            fs::create_directories(dir / "ini");
+            fs::create_directories(dir / "chart");
+            std::ofstream(dir / "ini" / "notes.mid") << "x";
+            std::ofstream(dir / "ini" / "song.ini")
+                << "[song]\nname = Song\nartist = Band\nalbum = Record\ngenre = Rock\nyear = 1987\nicon = rb3dlc\n"
+                   "song_length = 245900\ndiff_guitar = 4\n";
+            const auto ini = peekSong(dir / "ini");
+            check(ini.album == "Record" && ini.genre == "Rock" && ini.year == 1987 && ini.icon == "rb3dlc" &&
+                      ini.length == 245 && ini.guitarDifficulty == 4,
+                  "song.ini metadata for the list");
+            std::ofstream(dir / "ini" / "song.ini") << "[song]\nname = Song\nartist = Band\ndiff_guitar = -1\n";
+            check(peekSong(dir / "ini").guitarDifficulty == SongBrief::NoGuitar, "diff_guitar -1 means no guitar part");
+            std::ofstream(dir / "chart" / "notes.chart")
+                << "[Song]\n{\n  Name = \"Tune\"\n  Artist = \"Act\"\n  Album = \"LP\"\n  Year = \", 2003\"\n"
+                   "  Genre = \"Metal\"\n}\n[ExpertSingle]\n{\n}\n";
+            const auto chart = peekSong(dir / "chart");
+            check(chart.name == "Tune" && chart.album == "LP" && chart.year == 2003 && chart.genre == "Metal" &&
+                      chart.length == 0 && chart.guitarDifficulty == SongBrief::Unrated,
+                  "chart header metadata, and none made up");
+            fs::remove_all(dir);
         }
         Track t;
         t.instrument = "Guitar";
